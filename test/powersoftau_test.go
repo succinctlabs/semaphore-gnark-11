@@ -3,14 +3,20 @@ package test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 
+	"github.com/consensys/gnark-crypto/ecc"
 	curve "github.com/consensys/gnark-crypto/ecc/bls12-381"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fp"
+	"github.com/consensys/gnark-crypto/ecc/bls12-381/kzg"
 	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
+	"github.com/consensys/gnark/backend/plonk"
+	"github.com/consensys/gnark/frontend"
+	"github.com/consensys/gnark/frontend/cs/scs"
 	"github.com/mattstam/semaphore-gnark-11/powersoftau"
 )
 
@@ -59,22 +65,14 @@ func TestReadChallengeTruncatesToRequestedPower(t *testing.T) {
 func TestReadChallengeRejectsInvalidPowers(t *testing.T) {
 	torsion := curve.GeneratePointNotInG1(fp.NewElement(1))
 	corruptions := map[string]func(*mpcsetup.SrsCommons){
-		"tau g1 is not a geometric sequence":    func(c *mpcsetup.SrsCommons) { c.G1.Tau[5] = c.G1.Tau[6] },
-		"tau g2 is not a geometric sequence":    func(c *mpcsetup.SrsCommons) { c.G2.Tau[5] = c.G2.Tau[6] },
-		"alpha tau is not a geometric sequence": func(c *mpcsetup.SrsCommons) { c.G1.AlphaTau[5] = c.G1.AlphaTau[6] },
-		"beta tau is not a geometric sequence":  func(c *mpcsetup.SrsCommons) { c.G1.BetaTau[5] = c.G1.BetaTau[6] },
-		"beta g2 does not match beta g1":        func(c *mpcsetup.SrsCommons) { c.G2.Beta = c.G2.Tau[1] },
-		"alpha is zero":                         func(c *mpcsetup.SrsCommons) { clear(c.G1.AlphaTau) },
-		"tau g1 does not start at the generator": func(c *mpcsetup.SrsCommons) {
-			for i := range c.G1.Tau {
-				c.G1.Tau[i].Double(&c.G1.Tau[i])
-			}
-		},
-		"tau g2 does not start at the generator": func(c *mpcsetup.SrsCommons) {
-			for i := range c.G2.Tau {
-				c.G2.Tau[i].Double(&c.G2.Tau[i])
-			}
-		},
+		"tau g1 is not a geometric sequence":     func(c *mpcsetup.SrsCommons) { c.G1.Tau[5] = c.G1.Tau[6] },
+		"tau g2 is not a geometric sequence":     func(c *mpcsetup.SrsCommons) { c.G2.Tau[5] = c.G2.Tau[6] },
+		"alpha tau is not a geometric sequence":  func(c *mpcsetup.SrsCommons) { c.G1.AlphaTau[5] = c.G1.AlphaTau[6] },
+		"beta tau is not a geometric sequence":   func(c *mpcsetup.SrsCommons) { c.G1.BetaTau[5] = c.G1.BetaTau[6] },
+		"beta g2 does not match beta g1":         func(c *mpcsetup.SrsCommons) { c.G2.Beta = c.G2.Tau[1] },
+		"alpha is zero":                          func(c *mpcsetup.SrsCommons) { clear(c.G1.AlphaTau) },
+		"tau g1 does not start at the generator": doubleTauG1,
+		"tau g2 does not start at the generator": doubleTauG2,
 		"alpha tau has a point outside the subgroup": func(c *mpcsetup.SrsCommons) {
 			var point curve.G1Jac
 			point.FromAffine(&c.G1.AlphaTau[5])
@@ -105,6 +103,74 @@ func TestReadChallengeRejectsTruncatedFile(t *testing.T) {
 	challenge := challengeBytes(&commons)
 	if _, err := powersoftau.ReadChallenge(writeChallenge(t, challenge[:len(challenge)-1]), 3); err == nil {
 		t.Fatal("accepted the challenge")
+	}
+}
+
+func TestReadKzgSrsWorksWithPlonk(t *testing.T) {
+	ccs, err := frontend.Compile(curve.ID.ScalarField(), scs.NewBuilder, &Circuit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	domain := ecc.NextPowerOfTwo(uint64(ccs.GetNbConstraints() + ccs.GetNbPublicVariables()))
+	commons := randomCommons(bits.TrailingZeros64(domain))
+	srs, err := powersoftau.ReadKzgSrs(writeChallenge(t, challengeBytes(&commons)), int(domain)+3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lagrange := kzg.SRS{Vk: srs.Vk}
+	if lagrange.Pk.G1, err = kzg.ToLagrangeG1(srs.Pk.G1[:domain]); err != nil {
+		t.Fatal(err)
+	}
+	pk, vk, err := plonk.Setup(ccs, srs, &lagrange)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	witness, err := frontend.NewWitness(&Circuit{
+		PreImage: "16130099170765464552823636852555369511329944820189892919423002775646948828469",
+		Hash:     "8791766422525455185980675814845076441443662947059416063736889106252015893524",
+	}, curve.ID.ScalarField())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := plonk.Prove(ccs, pk, witness)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicWitness, err := witness.Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plonk.Verify(proof, vk, publicWitness); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadKzgSrsRejectsInvalidPowers(t *testing.T) {
+	corruptions := map[string]func(*mpcsetup.SrsCommons){
+		"tau g1 is not a geometric sequence":     func(c *mpcsetup.SrsCommons) { c.G1.Tau[5] = c.G1.Tau[6] },
+		"tau g2 does not match tau g1":           func(c *mpcsetup.SrsCommons) { c.G2.Tau[1] = c.G2.Tau[2] },
+		"tau g1 does not start at the generator": doubleTauG1,
+		"tau g2 does not start at the generator": doubleTauG2,
+	}
+	for name, corrupt := range corruptions {
+		t.Run(name, func(t *testing.T) {
+			commons := randomCommons(3)
+			corrupt(&commons)
+			if _, err := powersoftau.ReadKzgSrs(writeChallenge(t, challengeBytes(&commons)), 15); err == nil {
+				t.Fatal("accepted the challenge")
+			}
+		})
+	}
+}
+
+func TestReadKzgSrsRejectsSizeOutsideFile(t *testing.T) {
+	commons := randomCommons(3)
+	path := writeChallenge(t, challengeBytes(&commons))
+	for _, size := range []int{1, 16} {
+		if _, err := powersoftau.ReadKzgSrs(path, size); err == nil {
+			t.Fatalf("accepted size %d", size)
+		}
 	}
 }
 
@@ -143,4 +209,16 @@ func writeChallenge(t *testing.T, challenge []byte) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func doubleTauG1(commons *mpcsetup.SrsCommons) {
+	for i := range commons.G1.Tau {
+		commons.G1.Tau[i].Double(&commons.G1.Tau[i])
+	}
+}
+
+func doubleTauG2(commons *mpcsetup.SrsCommons) {
+	for i := range commons.G2.Tau {
+		commons.G2.Tau[i].Double(&commons.G2.Tau[i])
+	}
 }

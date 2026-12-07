@@ -10,6 +10,7 @@ import (
 	"runtime"
 
 	curve "github.com/consensys/gnark-crypto/ecc/bls12-381"
+	"github.com/consensys/gnark-crypto/ecc/bls12-381/kzg"
 	cryptompcsetup "github.com/consensys/gnark-crypto/ecc/bls12-381/mpcsetup"
 	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
 	gnarkio "github.com/consensys/gnark/io"
@@ -28,20 +29,12 @@ const (
 
 // ReadChallenge reads the first 2^power powers of tau from a challenge file and checks them.
 func ReadChallenge(path string, power int) (commons mpcsetup.SrsCommons, err error) {
-	file, err := os.Open(path)
+	file, filePowers, err := openChallenge(path)
 	if err != nil {
 		return commons, err
 	}
 	defer file.Close()
 
-	info, err := file.Stat()
-	if err != nil {
-		return commons, err
-	}
-	filePowers := (info.Size() - fixedSize) / sizePerPower
-	if filePowers < 2 || bits.OnesCount64(uint64(filePowers)) != 1 || info.Size() != fixedSize+filePowers*sizePerPower {
-		return commons, fmt.Errorf("%s is not a challenge file: it has %d bytes", path, info.Size())
-	}
 	if filePower := bits.TrailingZeros64(uint64(filePowers)); power < 1 || power > filePower {
 		return commons, fmt.Errorf("%s has 2^%d powers, so the power must be between 1 and %d", path, filePower, filePower)
 	}
@@ -95,6 +88,42 @@ func ReadChallenge(path string, power int) (commons mpcsetup.SrsCommons, err err
 	return commons, nil
 }
 
+// ReadKzgSrs reads a KZG SRS of size G1 powers of tau from a challenge file and checks it.
+func ReadKzgSrs(path string, size int) (*kzg.SRS, error) {
+	file, filePowers, err := openChallenge(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	if size < 2 || int64(size) > 2*filePowers-1 {
+		return nil, fmt.Errorf("%s has %d G1 powers, so the size must be between 2 and %d", path, 2*filePowers-1, 2*filePowers-1)
+	}
+
+	var srs kzg.SRS
+	if srs.Pk.G1, err = readPoints[curve.G1Affine](file, hashSize, size, g1Size); err != nil {
+		return nil, fmt.Errorf("tau in G1: %w", err)
+	}
+	tauG2, err := readPoints[curve.G2Affine](file, hashSize+(2*filePowers-1)*g1Size, 2, g2Size)
+	if err != nil {
+		return nil, fmt.Errorf("tau in G2: %w", err)
+	}
+
+	_, _, g1, g2 := curve.Generators()
+	if srs.Pk.G1[0] != g1 || tauG2[0] != g2 {
+		return nil, errors.New("the powers of tau do not start at the generators")
+	}
+	if err := cryptompcsetup.SameRatioMany(srs.Pk.G1, tauG2); err != nil {
+		return nil, fmt.Errorf("the powers do not share one tau: %w", err)
+	}
+
+	srs.Vk.G1 = srs.Pk.G1[0]
+	srs.Vk.G2 = [2]curve.G2Affine(tauG2)
+	srs.Vk.Lines[0] = curve.PrecomputeLines(srs.Vk.G2[0])
+	srs.Vk.Lines[1] = curve.PrecomputeLines(srs.Vk.G2[1])
+	return &srs, nil
+}
+
 // WritePhase1 writes commons as a gnark phase 1 that carries no contribution proofs.
 func WritePhase1(w io.Writer, commons *mpcsetup.SrsCommons) error {
 	// gnark's phase 1 layout: the proofs for tau, alpha and beta, the parameters, the challenge.
@@ -109,6 +138,23 @@ func WritePhase1(w io.Writer, commons *mpcsetup.SrsCommons) error {
 	}
 	_, err := gnarkio.WriteBytesShort(nil, w)
 	return err
+}
+
+func openChallenge(path string) (file *os.File, filePowers int64, err error) {
+	if file, err = os.Open(path); err != nil {
+		return nil, 0, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, 0, err
+	}
+	filePowers = (info.Size() - fixedSize) / sizePerPower
+	if filePowers < 2 || bits.OnesCount64(uint64(filePowers)) != 1 || info.Size() != fixedSize+filePowers*sizePerPower {
+		file.Close()
+		return nil, 0, fmt.Errorf("%s is not a challenge file: it has %d bytes", path, info.Size())
+	}
+	return file, filePowers, nil
 }
 
 type point[T any] interface {

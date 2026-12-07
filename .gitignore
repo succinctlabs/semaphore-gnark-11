@@ -5,6 +5,7 @@
 *.sol
 evals
 srs.lag
+srs.bin
 pk
 vk
 semaphore-mtb-setup

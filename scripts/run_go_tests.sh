@@ -19,6 +19,9 @@ go test -v -run TestGenerateChallenge ./test/
 echo "=== TestReadChallenge ==="
 go test -v -run TestReadChallenge ./test/
 
+echo "=== TestReadKzgSrs ==="
+go test -v -run TestReadKzgSrs ./test/
+
 echo "=== TestGenerateR1CS ==="
 go test -v -run TestGenerateR1CS ./test/
 

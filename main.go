@@ -21,6 +21,13 @@ func main() {
 				Description: "Convert the first 2^power powers of a powersoftau challenge file into gnark's phase1 format",
 				Action:      p1i,
 			},
+			/* ----------------------------- KZG SRS Import ----------------------------- */
+			{
+				Name:        "srs",
+				Usage:       "srs <inputChallenge> <size> <outputSrs>",
+				Description: "Convert the first <size> G1 powers of a powersoftau challenge file into a gnark KZG SRS for PLONK",
+				Action:      srs,
+			},
 			/* --------------------------- Phase 2 Initialize --------------------------- */
 			{
 				Name:        "p2n",

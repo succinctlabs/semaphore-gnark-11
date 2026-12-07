@@ -10,11 +10,20 @@
 
 ## Build the circuit
 
+The PLONK circuit needs a KZG SRS. This tool extracts it from the `challenge_19` file of the phase 1 ceremony. The [README](README.md) says where to download that file and how to check its hash. From this repo root, run
+
+```bash
+go build
+./semaphore-gnark-11 srs <challenge-path> 33554435 srs.bin
+```
+
+`33554435` is 2^25 + 3. gnark needs 3 more G1 points than the size of the PLONK domain, which is 2^25.
+
 From the sp1 repo root, run
 
 ```bash
 cd crates/prover
-make build-circuits
+make build-circuits PLONK_SRS=<path-to-srs.bin>
 ```
 
 This will generate the circuit files in `crates/prover/build/groth16`.

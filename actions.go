@@ -80,6 +80,33 @@ func p1i(cCtx *cli.Context) error {
 	return powersoftau.WritePhase1(outputFile, &commons)
 }
 
+func srs(cCtx *cli.Context) error {
+	if cCtx.Args().Len() != 3 {
+		return errors.New("please provide the correct arguments")
+	}
+
+	challengeFilePath := cCtx.Args().Get(0)
+	size, err := strconv.Atoi(cCtx.Args().Get(1))
+	if err != nil {
+		return err
+	}
+	outputFilePath := cCtx.Args().Get(2)
+
+	kzgSrs, err := powersoftau.ReadKzgSrs(challengeFilePath, size)
+	if err != nil {
+		return err
+	}
+
+	outputFile, err := os.Create(outputFilePath)
+	if err != nil {
+		return err
+	}
+	defer outputFile.Close()
+
+	_, err = kzgSrs.WriteTo(outputFile)
+	return err
+}
+
 func p2n(cCtx *cli.Context) error {
 	if cCtx.Args().Len() != 4 {
 		return errors.New("please provide the correct arguments")
