@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Go 1.23+
+- Go 1.26+
 - Docker and docker-compose (for the e2e test)
 - Python 3.10+ and [uv](https://github.com/astral-sh/uv) (for the e2e test)
 - **Drand beacons**: Tests use hardcoded drand beacon rounds for deterministic, reproducible key generation
@@ -26,11 +26,12 @@ From this repo root, first make sure `build` and `trusted-setup` are cleared. Th
 ```bash
 bash scripts/create-public-s3-bucket.sh <bucket-name>
 go build
-python3 scripts/initialize_trusted_setup.py --bucket-name <bucket-name> --circuit-path <circuit-path>/groth16_circuit.bin --contribution-count <num-contributors> --phase1-beacon-round <first-beacon-round> --phase2-beacon-round <last-beacon-round>
+python3 scripts/initialize_trusted_setup.py --bucket-name <bucket-name> --challenge-path <challenge-path> --circuit-path <circuit-path>/groth16_circuit.bin --contribution-count <num-contributors> --phase1-beacon-round <first-beacon-round> --phase2-beacon-round <last-beacon-round>
 ```
 
 where:
 - `<bucket-name>` is the name of the S3 bucket to use for the ceremony.
+- `<challenge-path>` is the path to the `challenge_19` file of the phase 1 ceremony. The [README](README.md) says where to download it. The script checks its hash.
 - `<circuit-path>` is the path to the circuit file generated in the previous step. It's `<sp1-repo-root>/crates/prover/build/groth16_circuit.bin`.
 - `<num-contributors>` is the number of contributors to the ceremony.
 - `<first-beacon-round>` is the drand beacon round to use for phase 1 randomness.

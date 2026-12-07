@@ -25,11 +25,10 @@ from dotenv import dotenv_values
 from trusted_setup import (
     REPO_ROOT,
     build_binary,
-    download_ptau,
     extract_keys,
+    generate_challenge,
     generate_presigned_urls,
     generate_r1cs,
-    get_ptau_filename,
     phase1_import,
     phase2_contribute,
     phase2_init,
@@ -48,7 +47,7 @@ SCRIPTS_DIR = Path(__file__).parent
 BUILD_DIR = REPO_ROOT / "build"
 TRUSTED_SETUP_DIR = REPO_ROOT / "trusted-setup"
 
-PTAU_PATH = BUILD_DIR / get_ptau_filename(NB_CONSTRAINTS_LOG2)
+CHALLENGE_PATH = BUILD_DIR / "challenge"
 R1CS_PATH = BUILD_DIR / "r1cs"
 
 # Phase files must be in trusted-setup/ because p2u hardcodes that path
@@ -131,7 +130,7 @@ def main() -> int:
     try:
         # Build and prepare
         build_binary(force=True)
-        download_ptau(PTAU_PATH, NB_CONSTRAINTS_LOG2)
+        generate_challenge(CHALLENGE_PATH)
         generate_r1cs(R1CS_PATH)
 
         # Start Minio
@@ -139,7 +138,7 @@ def main() -> int:
         minio_started = True
 
         # Phase 1: Import
-        phase1_import(PTAU_PATH, PHASE1_PATH, env=MINIO_ENV)
+        phase1_import(CHALLENGE_PATH, NB_CONSTRAINTS_LOG2, PHASE1_PATH, env=MINIO_ENV)
 
         # Phase 2: Initialize
         phase2_init(

@@ -5,20 +5,20 @@ import (
 	"strconv"
 	"testing"
 
-	curve "github.com/consensys/gnark-crypto/ecc/bn254"
-	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
-	native_mimc "github.com/consensys/gnark-crypto/ecc/bn254/fr/mimc"
+	curve "github.com/consensys/gnark-crypto/ecc/bls12-381"
+	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
+	native_mimc "github.com/consensys/gnark-crypto/ecc/bls12-381/fr/mimc"
 	"github.com/consensys/gnark/backend/groth16"
-	groth16Impl "github.com/consensys/gnark/backend/groth16/bn254"
-	"github.com/consensys/gnark/backend/groth16/bn254/mpcsetup"
-	cs "github.com/consensys/gnark/constraint/bn254"
+	groth16Impl "github.com/consensys/gnark/backend/groth16/bls12-381"
+	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
+	cs "github.com/consensys/gnark/constraint/bls12-381"
 	"github.com/consensys/gnark/frontend"
 	"github.com/mattstam/semaphore-gnark-11/drand"
-	deserializer "github.com/worldcoin/ptau-deserializer/deserialize"
+	"github.com/mattstam/semaphore-gnark-11/powersoftau"
 )
 
 type Config struct {
-	PtauPath                          string
+	ChallengePath                     string
 	Phase1OutputPath                  string
 	Phase2OutputPath                  string
 	Phase2WithContributionsOutputPath string
@@ -44,7 +44,7 @@ func TestEndToEnd(t *testing.T) {
 	const phase2Round = uint64(2000)
 
 	config := Config{
-		PtauPath:                          "../build/powersOfTau28_hez_final_09.ptau",
+		ChallengePath:                     "../build/challenge",
 		Phase1OutputPath:                  "../build/phase1",
 		Phase2OutputPath:                  "../build/phase2",
 		Phase2WithContributionsOutputPath: "../build/contributions",
@@ -53,6 +53,7 @@ func TestEndToEnd(t *testing.T) {
 		NContributionsPhase2:              3,
 		PkOutputPath:                      "../build/pk",
 		VkOutputPath:                      "../build/vk",
+		Power:                             9,
 	}
 
 	r1csFile, err := os.Open(config.R1csPath)
@@ -62,12 +63,7 @@ func TestEndToEnd(t *testing.T) {
 	r1cs := cs.R1CS{}
 	r1cs.ReadFrom(r1csFile)
 
-	ptau, err := deserializer.ReadPtau(config.PtauPath)
-	if err != nil {
-		panic(err)
-	}
-
-	phase1, err := deserializer.ConvertPtauToPhase1(ptau)
+	commons, err := powersoftau.ReadChallenge(config.ChallengePath, config.Power)
 	if err != nil {
 		panic(err)
 	}
@@ -77,14 +73,25 @@ func TestEndToEnd(t *testing.T) {
 		panic(err)
 	}
 
-	_, err = phase1.WriteTo(phase1File)
+	err = powersoftau.WritePhase1(phase1File, &commons)
+	if err != nil {
+		panic(err)
+	}
+	phase1File.Close()
+
+	phase1File, err = os.Open(config.Phase1OutputPath)
+	if err != nil {
+		panic(err)
+	}
+	phase1 := &mpcsetup.Phase1{}
+	_, err = phase1.ReadFrom(phase1File)
 	if err != nil {
 		panic(err)
 	}
 
 	phase1Beacon := beaconForTest(t, phase1Round)
 	phase2Beacon := beaconForTest(t, phase2Round)
-	commons := phase1.Seal(phase1Beacon)
+	commons = phase1.Seal(phase1Beacon)
 
 	// Initialize Phase2
 	phase2 := &mpcsetup.Phase2{}

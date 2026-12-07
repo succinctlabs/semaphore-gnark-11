@@ -19,13 +19,13 @@ import (
 	"github.com/aws/aws-sdk-go/aws/credentials"
 	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/s3"
-	groth16 "github.com/consensys/gnark/backend/groth16/bn254"
-	"github.com/consensys/gnark/backend/groth16/bn254/mpcsetup"
+	groth16 "github.com/consensys/gnark/backend/groth16/bls12-381"
+	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
 	"github.com/consensys/gnark/backend/solidity"
-	cs "github.com/consensys/gnark/constraint/bn254"
+	cs "github.com/consensys/gnark/constraint/bls12-381"
 	"github.com/mattstam/semaphore-gnark-11/drand"
+	"github.com/mattstam/semaphore-gnark-11/powersoftau"
 	"github.com/urfave/cli/v2"
-	deserializer "github.com/worldcoin/ptau-deserializer/deserialize"
 )
 
 const Region = "us-west-1"
@@ -55,19 +55,18 @@ func beaconFromContext(cCtx *cli.Context, roundFlag string) ([]byte, uint64, err
 
 func p1i(cCtx *cli.Context) error {
 	// sanity check
-	if cCtx.Args().Len() != 2 {
+	if cCtx.Args().Len() != 3 {
 		return errors.New("please provide the correct arguments")
 	}
 
-	ptauFilePath := cCtx.Args().Get(0)
-	outputFilePath := cCtx.Args().Get(1)
-
-	ptau, err := deserializer.ReadPtau(ptauFilePath)
+	challengeFilePath := cCtx.Args().Get(0)
+	power, err := strconv.Atoi(cCtx.Args().Get(1))
 	if err != nil {
 		return err
 	}
+	outputFilePath := cCtx.Args().Get(2)
 
-	phase1, err := deserializer.ConvertPtauToPhase1(ptau)
+	commons, err := powersoftau.ReadChallenge(challengeFilePath, power)
 	if err != nil {
 		return err
 	}
@@ -78,12 +77,7 @@ func p1i(cCtx *cli.Context) error {
 	}
 	defer outputFile.Close()
 
-	_, err = phase1.WriteTo(outputFile)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return powersoftau.WritePhase1(outputFile, &commons)
 }
 
 func p2n(cCtx *cli.Context) error {
