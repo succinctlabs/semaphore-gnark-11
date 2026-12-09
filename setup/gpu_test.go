@@ -15,20 +15,23 @@ import (
 
 func TestGPULagrangeMatchesCPU(t *testing.T) {
 	for _, n := range []int{2, 8, 1 << 10} {
-		domain := fft.NewDomain(uint64(n))
+		domain := fft.NewDomain(uint64(n), fft.WithoutPrecompute())
+		one := fr.One()
+		twiddles := powers(&one, &domain.GeneratorInv, 0, n/2)
 		g1, g2 := randomPoints(n)
-		gotG1, err := lagrangeG1(domain, g1)
-		if err != nil {
+		wantG1, wantG2 := slices.Clone(g1), slices.Clone(g2)
+		lagrange(wantG1, twiddles, &domain.CardinalityInv)
+		lagrange(wantG2, twiddles, &domain.CardinalityInv)
+		if err := lagrangeG1(g1, twiddles, &domain.CardinalityInv); err != nil {
 			t.Fatal(err)
 		}
-		gotG2, err := lagrangeG2(domain, g2)
-		if err != nil {
+		if err := lagrangeG2(g2, twiddles, &domain.CardinalityInv); err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(gotG1, lagrange(domain, g1)) {
+		if !reflect.DeepEqual(g1, wantG1) {
 			t.Errorf("G1 differs for n = %d", n)
 		}
-		if !reflect.DeepEqual(gotG2, lagrange(domain, g2)) {
+		if !reflect.DeepEqual(g2, wantG2) {
 			t.Errorf("G2 differs for n = %d", n)
 		}
 	}

@@ -15,13 +15,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"unsafe"
 
 	curve "github.com/consensys/gnark-crypto/ecc/bls12-381"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
-	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr/fft"
 )
 
 //go:embed gpu/curve.h
@@ -48,12 +46,12 @@ var initGPU = sync.OnceValue(func() error {
 	return nil
 })
 
-func lagrangeG1(domain *fft.Domain, powers []curve.G1Affine) ([]curve.G1Affine, error) {
-	return gpuLagrange(domain, powers, 0)
+func lagrangeG1(powers []curve.G1Affine, twiddles []fr.Element, nInv *fr.Element) error {
+	return gpuLagrange(powers, twiddles, nInv, 0)
 }
 
-func lagrangeG2(domain *fft.Domain, powers []curve.G2Affine) ([]curve.G2Affine, error) {
-	return gpuLagrange(domain, powers, 1)
+func lagrangeG2(powers []curve.G2Affine, twiddles []fr.Element, nInv *fr.Element) error {
+	return gpuLagrange(powers, twiddles, nInv, 1)
 }
 
 func scaleG1(points []curve.G1Affine, scalars []fr.Element) error {
@@ -64,23 +62,17 @@ func scaleG2(points []curve.G2Affine, scalars []fr.Element) error {
 	return gpuScale(points, scalars, 1)
 }
 
-func gpuLagrange[T any](domain *fft.Domain, powers []T, g2 C.int) ([]T, error) {
+func gpuLagrange[T any](powers []T, twiddles []fr.Element, nInv *fr.Element, g2 C.int) error {
 	if err := initGPU(); err != nil {
-		return nil, err
+		return err
 	}
-	twiddles, err := domain.TwiddlesInv()
-	if err != nil {
-		return nil, err
+	inverseTwiddles := canonical(twiddles)
+	inverse := canonical([]fr.Element{*nInv})
+	if C.gpu_lagrange(g2, unsafe.Pointer(unsafe.SliceData(powers)), C.uint(len(powers)),
+		unsafe.Pointer(unsafe.SliceData(inverseTwiddles)), unsafe.Pointer(unsafe.SliceData(inverse))) != 0 {
+		return fmt.Errorf("computing the Lagrange basis on the GPU: %s", C.GoString(C.gpu_error()))
 	}
-	n := len(powers)
-	inverseTwiddles := canonical(twiddles[0][:n/2])
-	nInv := canonical([]fr.Element{domain.CardinalityInv})
-	points := slices.Clone(powers)
-	if C.gpu_lagrange(g2, unsafe.Pointer(unsafe.SliceData(points)), C.uint(n),
-		unsafe.Pointer(unsafe.SliceData(inverseTwiddles)), unsafe.Pointer(unsafe.SliceData(nInv))) != 0 {
-		return nil, fmt.Errorf("computing the Lagrange basis on the GPU: %s", C.GoString(C.gpu_error()))
-	}
-	return points, nil
+	return nil
 }
 
 func gpuScale[T any](points []T, scalars []fr.Element, g2 C.int) error {

@@ -5,15 +5,16 @@ package setup
 import (
 	curve "github.com/consensys/gnark-crypto/ecc/bls12-381"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
-	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr/fft"
 )
 
-func lagrangeG1(domain *fft.Domain, powers []curve.G1Affine) ([]curve.G1Affine, error) {
-	return lagrange(domain, powers), nil
+func lagrangeG1(powers []curve.G1Affine, twiddles []fr.Element, nInv *fr.Element) error {
+	lagrange(powers, twiddles, nInv)
+	return nil
 }
 
-func lagrangeG2(domain *fft.Domain, powers []curve.G2Affine) ([]curve.G2Affine, error) {
-	return lagrange(domain, powers), nil
+func lagrangeG2(powers []curve.G2Affine, twiddles []fr.Element, nInv *fr.Element) error {
+	lagrange(powers, twiddles, nInv)
+	return nil
 }
 
 func scaleG1(points []curve.G1Affine, scalars []fr.Element) error {
