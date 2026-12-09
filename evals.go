@@ -92,39 +92,18 @@ func readPhase2Evaluations(r io.Reader) (*mpcsetup.Phase2Evaluations, error) {
 	evals := &mpcsetup.Phase2Evaluations{}
 
 	// Read G1.A
-	var lenA uint32
-	if err := binary.Read(r, binary.BigEndian, &lenA); err != nil {
+	if err := dec.Decode(&evals.G1.A); err != nil {
 		return nil, err
-	}
-	evals.G1.A = make([]curve.G1Affine, lenA)
-	for i := range evals.G1.A {
-		if err := dec.Decode(&evals.G1.A[i]); err != nil {
-			return nil, err
-		}
 	}
 
 	// Read G1.B
-	var lenB uint32
-	if err := binary.Read(r, binary.BigEndian, &lenB); err != nil {
+	if err := dec.Decode(&evals.G1.B); err != nil {
 		return nil, err
-	}
-	evals.G1.B = make([]curve.G1Affine, lenB)
-	for i := range evals.G1.B {
-		if err := dec.Decode(&evals.G1.B[i]); err != nil {
-			return nil, err
-		}
 	}
 
 	// Read G1.VKK
-	var lenVKK uint32
-	if err := binary.Read(r, binary.BigEndian, &lenVKK); err != nil {
+	if err := dec.Decode(&evals.G1.VKK); err != nil {
 		return nil, err
-	}
-	evals.G1.VKK = make([]curve.G1Affine, lenVKK)
-	for i := range evals.G1.VKK {
-		if err := dec.Decode(&evals.G1.VKK[i]); err != nil {
-			return nil, err
-		}
 	}
 
 	// Read G1.CKK (slice of slices)
@@ -134,28 +113,14 @@ func readPhase2Evaluations(r io.Reader) (*mpcsetup.Phase2Evaluations, error) {
 	}
 	evals.G1.CKK = make([][]curve.G1Affine, lenCKK)
 	for i := range evals.G1.CKK {
-		var innerLen uint32
-		if err := binary.Read(r, binary.BigEndian, &innerLen); err != nil {
+		if err := dec.Decode(&evals.G1.CKK[i]); err != nil {
 			return nil, err
-		}
-		evals.G1.CKK[i] = make([]curve.G1Affine, innerLen)
-		for j := range evals.G1.CKK[i] {
-			if err := dec.Decode(&evals.G1.CKK[i][j]); err != nil {
-				return nil, err
-			}
 		}
 	}
 
 	// Read G2.B
-	var lenG2B uint32
-	if err := binary.Read(r, binary.BigEndian, &lenG2B); err != nil {
+	if err := dec.Decode(&evals.G2.B); err != nil {
 		return nil, err
-	}
-	evals.G2.B = make([]curve.G2Affine, lenG2B)
-	for i := range evals.G2.B {
-		if err := dec.Decode(&evals.G2.B[i]); err != nil {
-			return nil, err
-		}
 	}
 
 	// Read PublicAndCommitmentCommitted (slice of slices of int)
