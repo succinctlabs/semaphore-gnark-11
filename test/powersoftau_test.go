@@ -1,6 +1,7 @@
 package test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"math/bits"
@@ -13,6 +14,7 @@ import (
 	curve "github.com/consensys/gnark-crypto/ecc/bls12-381"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fp"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/kzg"
+	cryptompcsetup "github.com/consensys/gnark-crypto/ecc/bls12-381/mpcsetup"
 	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
 	"github.com/consensys/gnark/backend/plonk"
 	"github.com/consensys/gnark/frontend"
@@ -33,7 +35,7 @@ func TestGenerateChallenge(t *testing.T) {
 }
 
 func TestReadChallengeAcceptsFilecoinPrefix(t *testing.T) {
-	commons, err := powersoftau.ReadChallenge("testdata/challenge_19_power_1", 1)
+	commons, err := readChallenge("testdata/challenge_19_power_1", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +51,7 @@ func TestReadChallengeAcceptsFilecoinPrefix(t *testing.T) {
 
 func TestReadChallengeTruncatesToRequestedPower(t *testing.T) {
 	want := randomCommons(4)
-	got, err := powersoftau.ReadChallenge(writeChallenge(t, challengeBytes(&want)), 3)
+	got, err := readChallenge(writeChallenge(t, challengeBytes(&want)), 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +86,7 @@ func TestReadChallengeRejectsInvalidPowers(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			commons := randomCommons(3)
 			corrupt(&commons)
-			if _, err := powersoftau.ReadChallenge(writeChallenge(t, challengeBytes(&commons)), 3); err == nil {
+			if _, err := readChallenge(writeChallenge(t, challengeBytes(&commons)), 3); err == nil {
 				t.Fatal("accepted the challenge")
 			}
 		})
@@ -93,7 +95,7 @@ func TestReadChallengeRejectsInvalidPowers(t *testing.T) {
 
 func TestReadChallengeRejectsFileBelowRequestedPower(t *testing.T) {
 	commons := randomCommons(3)
-	if _, err := powersoftau.ReadChallenge(writeChallenge(t, challengeBytes(&commons)), 4); err == nil {
+	if _, err := readChallenge(writeChallenge(t, challengeBytes(&commons)), 4); err == nil {
 		t.Fatal("accepted the challenge")
 	}
 }
@@ -101,7 +103,7 @@ func TestReadChallengeRejectsFileBelowRequestedPower(t *testing.T) {
 func TestReadChallengeRejectsTruncatedFile(t *testing.T) {
 	commons := randomCommons(3)
 	challenge := challengeBytes(&commons)
-	if _, err := powersoftau.ReadChallenge(writeChallenge(t, challenge[:len(challenge)-1]), 3); err == nil {
+	if _, err := readChallenge(writeChallenge(t, challenge[:len(challenge)-1]), 3); err == nil {
 		t.Fatal("accepted the challenge")
 	}
 }
@@ -172,6 +174,21 @@ func TestReadKzgSrsRejectsSizeOutsideFile(t *testing.T) {
 			t.Fatalf("accepted size %d", size)
 		}
 	}
+}
+
+func readChallenge(path string, power int) (commons mpcsetup.SrsCommons, err error) {
+	var phase1 bytes.Buffer
+	if err = powersoftau.WritePhase1(&phase1, path, power); err != nil {
+		return commons, err
+	}
+	var noProof cryptompcsetup.UpdateProof
+	for range 3 {
+		if _, err = noProof.ReadFrom(&phase1); err != nil {
+			return commons, err
+		}
+	}
+	_, err = commons.ReadFrom(&phase1)
+	return commons, err
 }
 
 func randomCommons(power int) mpcsetup.SrsCommons {

@@ -70,18 +70,17 @@ func p1i(cCtx *cli.Context) error {
 	}
 	outputFilePath := cCtx.Args().Get(2)
 
-	commons, err := powersoftau.ReadChallenge(challengeFilePath, power)
-	if err != nil {
-		return err
-	}
-
 	outputFile, err := os.Create(outputFilePath)
 	if err != nil {
 		return err
 	}
 	defer outputFile.Close()
 
-	return powersoftau.WritePhase1(outputFile, &commons)
+	output := bufio.NewWriter(outputFile)
+	if err := powersoftau.WritePhase1(output, challengeFilePath, power); err != nil {
+		return err
+	}
+	return output.Flush()
 }
 
 func srs(cCtx *cli.Context) error {

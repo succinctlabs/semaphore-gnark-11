@@ -12,7 +12,6 @@ import (
 	curve "github.com/consensys/gnark-crypto/ecc/bls12-381"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/kzg"
 	cryptompcsetup "github.com/consensys/gnark-crypto/ecc/bls12-381/mpcsetup"
-	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
 	gnarkio "github.com/consensys/gnark/io"
 	"golang.org/x/sync/errgroup"
 )
@@ -27,16 +26,16 @@ const (
 	sizePerPower = 4*g1Size + g2Size
 )
 
-// ReadChallenge reads the first 2^power powers of tau from a challenge file and checks them.
-func ReadChallenge(path string, power int) (commons mpcsetup.SrsCommons, err error) {
+// WritePhase1 checks the first 2^power powers of tau of a challenge file and writes them as a gnark phase 1 that carries no contribution proofs.
+func WritePhase1(w io.Writer, path string, power int) error {
 	file, filePowers, err := openChallenge(path)
 	if err != nil {
-		return commons, err
+		return err
 	}
 	defer file.Close()
 
 	if filePower := bits.TrailingZeros64(uint64(filePowers)); power < 1 || power > filePower {
-		return commons, fmt.Errorf("%s has 2^%d powers, so the power must be between 1 and %d", path, filePower, filePower)
+		return fmt.Errorf("%s has 2^%d powers, so the power must be between 1 and %d", path, filePower, filePower)
 	}
 	powers := 1 << power
 
@@ -46,46 +45,68 @@ func ReadChallenge(path string, power int) (commons mpcsetup.SrsCommons, err err
 	betaG1 := alphaG1 + filePowers*g1Size
 	betaG2 := betaG1 + filePowers*g1Size
 
-	if commons.G1.Tau, err = readPoints[curve.G1Affine](file, tauG1, 2*powers-1, g1Size); err != nil {
-		return commons, fmt.Errorf("tau in G1: %w", err)
+	tau1, err := readPoints[curve.G1Affine](file, tauG1, 2, g1Size)
+	if err != nil {
+		return fmt.Errorf("tau in G1: %w", err)
 	}
-	if commons.G2.Tau, err = readPoints[curve.G2Affine](file, tauG2, powers, g2Size); err != nil {
-		return commons, fmt.Errorf("tau in G2: %w", err)
+	tau2, err := readPoints[curve.G2Affine](file, tauG2, 2, g2Size)
+	if err != nil {
+		return fmt.Errorf("tau in G2: %w", err)
 	}
-	if commons.G1.AlphaTau, err = readPoints[curve.G1Affine](file, alphaG1, powers, g1Size); err != nil {
-		return commons, fmt.Errorf("alpha tau: %w", err)
-	}
-	if commons.G1.BetaTau, err = readPoints[curve.G1Affine](file, betaG1, powers, g1Size); err != nil {
-		return commons, fmt.Errorf("beta tau: %w", err)
+	betaTau, err := readPoints[curve.G1Affine](file, betaG1, 1, g1Size)
+	if err != nil {
+		return fmt.Errorf("beta tau: %w", err)
 	}
 	beta, err := readPoints[curve.G2Affine](file, betaG2, 1, g2Size)
 	if err != nil {
-		return commons, fmt.Errorf("beta in G2: %w", err)
+		return fmt.Errorf("beta in G2: %w", err)
 	}
-	commons.G2.Beta = beta[0]
 
 	_, _, g1, g2 := curve.Generators()
-	if commons.G1.Tau[0] != g1 || commons.G2.Tau[0] != g2 {
-		return commons, errors.New("the powers of tau do not start at the generators")
+	if tau1[0] != g1 || tau2[0] != g2 {
+		return errors.New("the powers of tau do not start at the generators")
 	}
 	var negG1 curve.G1Affine
 	negG1.Neg(&g1)
 	sameBeta, err := curve.PairingCheck(
-		[]curve.G1Affine{commons.G1.BetaTau[0], negG1},
-		[]curve.G2Affine{g2, commons.G2.Beta},
+		[]curve.G1Affine{betaTau[0], negG1},
+		[]curve.G2Affine{g2, beta[0]},
 	)
 	if err != nil {
-		return commons, err
+		return err
 	}
 	if !sameBeta {
-		return commons, errors.New("beta in G2 does not match beta in G1")
-	}
-	err = cryptompcsetup.SameRatioMany(commons.G1.Tau, commons.G2.Tau, commons.G1.AlphaTau, commons.G1.BetaTau)
-	if err != nil {
-		return commons, fmt.Errorf("the powers do not share one tau: %w", err)
+		return errors.New("beta in G2 does not match beta in G1")
 	}
 
-	return commons, nil
+	// gnark's phase 1 layout: the proofs for tau, alpha and beta, the parameters, the challenge.
+	var noProof cryptompcsetup.UpdateProof
+	for range 3 {
+		if _, err := noProof.WriteTo(w); err != nil {
+			return err
+		}
+	}
+	enc := curve.NewEncoder(w)
+	if err := enc.Encode(uint64(powers)); err != nil {
+		return err
+	}
+	if err := enc.Encode(&beta[0]); err != nil {
+		return err
+	}
+	if err := writePoints[curve.G1Affine](enc, file, tauG1, 2*powers-1, g1Size, 1, tau2); err != nil {
+		return fmt.Errorf("tau in G1: %w", err)
+	}
+	if err := writePoints[curve.G2Affine](enc, file, tauG2, powers, g2Size, 1, tau1); err != nil {
+		return fmt.Errorf("tau in G2: %w", err)
+	}
+	if err := writePoints[curve.G1Affine](enc, file, betaG1, powers, g1Size, 0, tau2); err != nil {
+		return fmt.Errorf("beta tau: %w", err)
+	}
+	if err := writePoints[curve.G1Affine](enc, file, alphaG1, powers, g1Size, 0, tau2); err != nil {
+		return fmt.Errorf("alpha tau: %w", err)
+	}
+	_, err = gnarkio.WriteBytesShort(nil, w)
+	return err
 }
 
 // ReadKzgSrs reads a KZG SRS of size G1 powers of tau from a challenge file and checks it.
@@ -124,20 +145,26 @@ func ReadKzgSrs(path string, size int) (*kzg.SRS, error) {
 	return &srs, nil
 }
 
-// WritePhase1 writes commons as a gnark phase 1 that carries no contribution proofs.
-func WritePhase1(w io.Writer, commons *mpcsetup.SrsCommons) error {
-	// gnark's phase 1 layout: the proofs for tau, alpha and beta, the parameters, the challenge.
-	var noProof cryptompcsetup.UpdateProof
-	for range 3 {
-		if _, err := noProof.WriteTo(w); err != nil {
-			return err
+// writePoints checks that the count points at offset have the ratio of tauPair and writes them from point first on.
+func writePoints[T any, P point[T]](enc *curve.Encoder, file io.ReaderAt, offset int64, count, size, first int, tauPair any) error {
+	// Chunks keep the memory small. Each chunk starts at the last point of the one before, which chains their ratios.
+	chunk := count/8 + 2
+	for start := 0; start < count-1; start += chunk - 1 {
+		points, err := readPoints[T, P](file, offset+int64(start)*int64(size), min(chunk, count-start), size)
+		if err != nil {
+			return fmt.Errorf("after point %d: %w", start, err)
 		}
+		if err := cryptompcsetup.SameRatioMany(points, tauPair); err != nil {
+			return fmt.Errorf("the powers do not share one tau: %w", err)
+		}
+		for i := first; i < len(points); i++ {
+			if err := enc.Encode(P(&points[i])); err != nil {
+				return err
+			}
+		}
+		first = 1
 	}
-	if _, err := commons.WriteTo(w); err != nil {
-		return err
-	}
-	_, err := gnarkio.WriteBytesShort(nil, w)
-	return err
+	return nil
 }
 
 func openChallenge(path string) (file *os.File, filePowers int64, err error) {
