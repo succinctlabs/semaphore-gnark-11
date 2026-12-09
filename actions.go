@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -36,12 +35,11 @@ const Region = "us-west-1"
 
 // computePhase2Hash computes the hash of a Phase2 by serializing and hashing
 func computePhase2Hash(phase2 *mpcsetup.Phase2) ([]byte, error) {
-	var buf bytes.Buffer
-	if _, err := phase2.WriteTo(&buf); err != nil {
+	h := sha256.New()
+	if _, err := phase2.WriteTo(h); err != nil {
 		return nil, fmt.Errorf("serializing phase2 for hash: %w", err)
 	}
-	h := sha256.Sum256(buf.Bytes())
-	return h[:], nil
+	return h.Sum(nil), nil
 }
 
 func beaconFromContext(cCtx *cli.Context, roundFlag string) ([]byte, uint64, error) {
@@ -315,7 +313,7 @@ func p2v(cCtx *cli.Context) error {
 		return err
 	}
 	fmt.Printf("Verifying contribution with hash: %s\n", hex.EncodeToString(inputHash))
-	if err := origin.Verify(input); err != nil {
+	if err := setup.VerifyContribution(origin, input); err != nil {
 		fmt.Println("Phase2 Verification failed:", err.Error())
 		return err
 	}

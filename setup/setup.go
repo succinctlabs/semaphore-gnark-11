@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"math/big"
@@ -277,6 +278,55 @@ func WriteKeys(file io.ReaderAt, phase1Beacon []byte, phase2In, evalsIn io.Reade
 	}
 	_, err = vk.WriteTo(vkOut)
 	return err
+}
+
+// VerifyContribution checks what gnark's Phase2.Verify checks.
+func VerifyContribution(prev, next *mpcsetup.Phase2) error {
+	sha := sha256.New()
+	if _, err := prev.WriteTo(sha); err != nil {
+		return err
+	}
+	challenge := sha.Sum(nil)
+	if len(next.Challenge) != 0 && !bytes.Equal(next.Challenge, challenge) {
+		return errors.New("the challenge does not match the previous contribution's hash")
+	}
+	next.Challenge = challenge
+
+	if len(next.Parameters.G1.Z) != len(prev.Parameters.G1.Z) ||
+		len(next.Parameters.G1.PKK) != len(prev.Parameters.G1.PKK) ||
+		len(next.Parameters.G1.SigmaCKK) != len(prev.Parameters.G1.SigmaCKK) ||
+		len(next.Parameters.G2.Sigma) != len(prev.Parameters.G2.Sigma) {
+		return errors.New("contribution size mismatch")
+	}
+
+	for i := range prev.Sigmas {
+		if err := next.Sigmas[i].Verify(challenge, mpcsetup.DST_SIGMA+byte(i),
+			cryptompcsetup.ValueUpdate{Previous: prev.Parameters.G1.SigmaCKK[i], Next: next.Parameters.G1.SigmaCKK[i]},
+			cryptompcsetup.ValueUpdate{Previous: &prev.Parameters.G2.Sigma[i], Next: &next.Parameters.G2.Sigma[i]}); err != nil {
+			return fmt.Errorf("failed to verify contribution to σ[%d]: %w", i, err)
+		}
+	}
+
+	if err := next.Delta.Verify(challenge, mpcsetup.DST_DELTA,
+		cryptompcsetup.ValueUpdate{Previous: &prev.Parameters.G1.Delta, Next: &next.Parameters.G1.Delta},
+		cryptompcsetup.ValueUpdate{Previous: &prev.Parameters.G2.Delta, Next: &next.Parameters.G2.Delta}); err != nil {
+		return fmt.Errorf("failed to verify contribution to δ: %w", err)
+	}
+	// gnark checks Z and PKK in the call above, which copies them all. They have δ in the denominator, so they go backwards.
+	for _, points := range [][2][]curve.G1Affine{
+		{next.Parameters.G1.Z, prev.Parameters.G1.Z},
+		{next.Parameters.G1.PKK, prev.Parameters.G1.PKK},
+	} {
+		chunk := len(points[0])/8 + 1
+		for start := 0; start < len(points[0]); start += chunk {
+			end := min(start+chunk, len(points[0]))
+			update := cryptompcsetup.ValueUpdate{Previous: points[0][start:end], Next: points[1][start:end]}
+			if err := next.Delta.Verify(challenge, mpcsetup.DST_DELTA, update); err != nil {
+				return fmt.Errorf("failed to verify contribution to δ: %w", err)
+			}
+		}
+	}
+	return nil
 }
 
 type phase1 struct {
