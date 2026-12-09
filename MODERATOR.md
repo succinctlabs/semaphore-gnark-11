@@ -6,7 +6,7 @@
 - Docker and docker-compose (for the e2e test)
 - Python 3.10+ and [uv](https://github.com/astral-sh/uv) (for the e2e test)
 - **Drand beacons**: Tests use hardcoded drand beacon rounds for deterministic, reproducible key generation
-- A clone of sp1. Last tested on (this commit)[https://github.com/succinctlabs/sp1/tree/3800bc387db4fe2c47cbc5055a364732a5f3e3dd]. Make sure you can build sp1 from source.
+- A clone of sp1. Last tested on (this commit)[https://github.com/succinctlabs/sp1/tree/4ebae9b7e5b5f7aa326f8c6a6b1a7d94f97247b3]. Make sure you can build sp1 from source.
 
 ## Build the circuit
 
