@@ -19,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go/aws/credentials"
 	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/consensys/gnark-crypto/ecc"
 	groth16 "github.com/consensys/gnark/backend/groth16/bls12-381"
 	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
 	"github.com/consensys/gnark/backend/solidity"
@@ -129,14 +130,9 @@ func p2n(cCtx *cli.Context) error {
 	}
 
 	fmt.Println("reading r1cs")
-	r1csFile, err := os.Open(r1csPath)
+	r1cs, err := readR1CS(r1csPath)
 	if err != nil {
 		return err
-	}
-	defer r1csFile.Close()
-	r1cs := &cs.R1CS{}
-	if _, err := r1cs.ReadFrom(r1csFile); err != nil {
-		return fmt.Errorf("reading r1cs: %w", err)
 	}
 
 	beacon, round, err := beaconFromContext(cCtx, "beacon-round")
@@ -548,14 +544,8 @@ func keys(cCtx *cli.Context) error {
 	}
 
 	fmt.Println("reading r1cs")
-	r1cs := &cs.R1CS{}
-	r1csFile, err := os.Open(r1csPath)
-	if err != nil {
+	if _, err := readR1CS(r1csPath); err != nil {
 		return err
-	}
-	defer r1csFile.Close()
-	if _, err := r1cs.ReadFrom(r1csFile); err != nil {
-		return fmt.Errorf("reading r1cs: %w", err)
 	}
 
 	fmt.Println("extracting keys")
@@ -587,6 +577,23 @@ func keys(cCtx *cli.Context) error {
 	}
 
 	return nil
+}
+
+// readR1CS reads a circuit and checks that it is over the BLS12-381 scalar field, which gnark does not check.
+func readR1CS(path string) (*cs.R1CS, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	r1cs := &cs.R1CS{}
+	if _, err := r1cs.ReadFrom(file); err != nil {
+		return nil, fmt.Errorf("reading r1cs: %w", err)
+	}
+	if r1cs.Field().Cmp(ecc.BLS12_381.ScalarField()) != 0 {
+		return nil, errors.New("the r1cs is not over the BLS12-381 scalar field")
+	}
+	return r1cs, nil
 }
 
 func sol(cCtx *cli.Context) error {
