@@ -7,11 +7,16 @@ typedef uint u32;
 typedef ulong u64;
 #define FN inline
 #define CALL __attribute__((noinline))
+// Apple's GPU compiler loses stack data after a call that returns a point, so no call returns one.
+#define INLINE inline __attribute__((always_inline))
+#define LOCAL thread
 #else
 typedef unsigned int u32;
 typedef unsigned long long u64;
 #define FN __device__ __forceinline__
 #define CALL __device__ __noinline__
+#define INLINE FN
+#define LOCAL
 #endif
 
 struct Fp {
@@ -282,18 +287,18 @@ FN Fp2 f_inv(Fp2 a) {
 }
 
 template <typename F>
-FN Jacobian<F> infinity() {
+INLINE Jacobian<F> infinity() {
   return Jacobian<F>{f_one(F()), f_one(F()), f_zero(F())};
 }
 
 template <typename F>
-FN Jacobian<F> from_affine(Affine<F> a) {
+INLINE Jacobian<F> from_affine(Affine<F> a) {
   if (f_is_zero(a.x) && f_is_zero(a.y)) return infinity<F>();
   return Jacobian<F>{a.x, a.y, f_one(F())};
 }
 
 template <typename F>
-FN Affine<F> to_affine(Jacobian<F> p) {
+INLINE Affine<F> to_affine(Jacobian<F> p) {
   if (f_is_zero(p.z)) return Affine<F>{f_zero(F()), f_zero(F())};
   F zi = f_inv(p.z);
   F zi2 = f_sqr(zi);
@@ -301,13 +306,13 @@ FN Affine<F> to_affine(Jacobian<F> p) {
 }
 
 template <typename F>
-FN Jacobian<F> neg(Jacobian<F> p) {
+INLINE Jacobian<F> neg(Jacobian<F> p) {
   return Jacobian<F>{p.x, f_neg(p.y), p.z};
 }
 
 // dbl-2009-l for a = 0.
 template <typename F>
-FN Jacobian<F> dbl(Jacobian<F> p) {
+INLINE Jacobian<F> dbl(Jacobian<F> p) {
   if (f_is_zero(p.z)) return p;
   F a = f_sqr(p.x), b = f_sqr(p.y);
   F c = f_sqr(b);
@@ -327,7 +332,7 @@ FN Jacobian<F> dbl(Jacobian<F> p) {
 
 // add-2007-bl.
 template <typename F>
-FN Jacobian<F> add(Jacobian<F> p, Jacobian<F> q) {
+INLINE Jacobian<F> add(Jacobian<F> p, Jacobian<F> q) {
   if (f_is_zero(p.z)) return q;
   if (f_is_zero(q.z)) return p;
   F z1z1 = f_sqr(p.z), z2z2 = f_sqr(q.z);
@@ -348,12 +353,12 @@ FN Jacobian<F> add(Jacobian<F> p, Jacobian<F> q) {
 }
 
 template <typename F>
-CALL Jacobian<F> add_call(Jacobian<F> p, Jacobian<F> q) {
-  return add(p, q);
+CALL void add_call(LOCAL Jacobian<F>& out, const LOCAL Jacobian<F>& p, const LOCAL Jacobian<F>& q) {
+  out = add(p, q);
 }
 
 template <typename F>
-CALL Jacobian<F> mul(Jacobian<F> p, Scalar s) {
+CALL void mul(LOCAL Jacobian<F>& out, const LOCAL Jacobian<F>& p, Scalar s) {
   Jacobian<F> table[16];
   table[0] = infinity<F>();
   table[1] = p;
@@ -367,5 +372,5 @@ CALL Jacobian<F> mul(Jacobian<F> p, Scalar s) {
     u32 window = (s.l[i >> 3] >> ((i & 7) * 4)) & 15;
     if (window != 0) r = add(r, table[window]);
   }
-  return r;
+  out = r;
 }

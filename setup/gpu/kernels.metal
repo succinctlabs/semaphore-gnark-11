@@ -16,9 +16,11 @@ void stage(device Jacobian<F>* a, constant uint* args, uint gid) {
   if (k >= args[1]) return;
   uint m = args[2];
   uint i = k & (m - 1), j = 2 * k - i;
-  Jacobian<F> lo = a[j], hi = a[j + m];
-  a[j] = add_call(lo, hi);
-  a[j + m] = add_call(lo, neg(hi));
+  Jacobian<F> lo = a[j], hi = a[j + m], r;
+  add_call(r, lo, hi);
+  a[j] = r;
+  add_call(r, lo, neg(hi));
+  a[j + m] = r;
 }
 
 // Multiplies the second output of each butterfly by its twiddle. Metal gave wrong G2 results with one kernel.
@@ -31,7 +33,8 @@ void twist(device Jacobian<F>* a, device const Scalar* twiddles, constant uint* 
   if (i == 0) return;
   Jacobian<F> p = a[j + m];
   Scalar twiddle = twiddles[i << shift];
-  a[j + m] = mul(p, twiddle);
+  mul(p, p, twiddle);
+  a[j + m] = p;
 }
 
 // Undoes the bit reversal of the FFT and divides by the domain size.
@@ -44,7 +47,8 @@ void finish(device const Jacobian<F>* a, device Affine<F>* out, device const Sca
   uint r = log_n == 0 ? 0 : metal::reverse_bits(i) >> (32 - log_n);
   Jacobian<F> p = a[i];
   Scalar s = *n_inv;
-  out[r] = to_affine(mul(p, s));
+  mul(p, p, s);
+  out[r] = to_affine(p);
 }
 
 template <typename F>
@@ -53,7 +57,9 @@ void scale(device Affine<F>* points, device const Scalar* scalars, constant uint
   if (i >= args[1]) return;
   Affine<F> p = points[i];
   Scalar s = scalars[i];
-  points[i] = to_affine(mul(from_affine(p), s));
+  Jacobian<F> q = from_affine(p);
+  mul(q, q, s);
+  points[i] = to_affine(q);
 }
 
 #define ARGS constant uint *args [[buffer(7)]], uint gid [[thread_position_in_grid]]

@@ -15,8 +15,8 @@ __device__ void stage(Jacobian<F>* a, u32 m, u32 offset, u32 butterflies) {
   if (k >= butterflies) return;
   u32 i = k & (m - 1), j = 2 * k - i;
   Jacobian<F> lo = a[j], hi = a[j + m];
-  a[j] = add_call(lo, hi);
-  a[j + m] = add_call(lo, neg(hi));
+  add_call(a[j], lo, hi);
+  add_call(a[j + m], lo, neg(hi));
 }
 
 // Multiplies the second output of each butterfly by its twiddle.
@@ -25,7 +25,7 @@ __device__ void twist(Jacobian<F>* a, const Scalar* twiddles, u32 m, u32 shift, 
   u32 k = thread_index(offset);
   if (k >= butterflies) return;
   u32 i = k & (m - 1), j = 2 * k - i;
-  if (i != 0) a[j + m] = mul(a[j + m], twiddles[i << shift]);
+  if (i != 0) mul(a[j + m], a[j + m], twiddles[i << shift]);
 }
 
 // Undoes the bit reversal of the FFT and divides by the domain size.
@@ -34,13 +34,18 @@ __device__ void finish(const Jacobian<F>* a, Affine<F>* out, const Scalar* n_inv
   u32 i = thread_index(offset);
   if (i >= n) return;
   u32 r = log_n == 0 ? 0 : __brev(i) >> (32 - log_n);
-  out[r] = to_affine(mul(a[i], *n_inv));
+  Jacobian<F> p;
+  mul(p, a[i], *n_inv);
+  out[r] = to_affine(p);
 }
 
 template <typename F>
 __device__ void scale(Affine<F>* points, const Scalar* scalars, u32 offset, u32 n) {
   u32 i = thread_index(offset);
-  if (i < n) points[i] = to_affine(mul(from_affine(points[i]), scalars[i]));
+  if (i >= n) return;
+  Jacobian<F> p = from_affine(points[i]);
+  mul(p, p, scalars[i]);
+  points[i] = to_affine(p);
 }
 
 extern "C" {
