@@ -46,7 +46,9 @@ where:
 - `<first-beacon-round>` is the drand beacon round to use for phase 1 randomness.
 - `<last-beacon-round>` is the drand beacon round to use for phase 2 randomness (used during finalization).
 
-`go build -tags cuda` (with the CUDA toolkit) or, on macOS, `go build -tags metal` runs the slowest parts of `p2n` and `key` on the GPU.
+`go build -tags cuda` (with the CUDA toolkit) or, on macOS, `go build -tags metal` runs the slowest parts of `p2n` on the GPU.
+
+For the SP1 circuit, each command needs at most 11 GB of memory. The Metal build of `p2n` needs 17 GB, because the GPU shares the memory.
 
 **Important**: The beacon rounds are saved to `trusted-setup/beacon-rounds.txt` for reproducibility. This ensures that the proving keys can be fully reproduced from the artifacts in the `trusted-setup` directory.
 

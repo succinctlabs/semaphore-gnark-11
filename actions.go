@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -12,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -35,12 +35,11 @@ const Region = "us-west-1"
 
 // computePhase2Hash computes the hash of a Phase2 by serializing and hashing
 func computePhase2Hash(phase2 *mpcsetup.Phase2) ([]byte, error) {
-	var buf bytes.Buffer
-	if _, err := phase2.WriteTo(&buf); err != nil {
+	h := sha256.New()
+	if _, err := phase2.WriteTo(h); err != nil {
 		return nil, fmt.Errorf("serializing phase2 for hash: %w", err)
 	}
-	h := sha256.Sum256(buf.Bytes())
-	return h[:], nil
+	return h.Sum(nil), nil
 }
 
 func beaconFromContext(cCtx *cli.Context, roundFlag string) ([]byte, uint64, error) {
@@ -69,18 +68,17 @@ func p1i(cCtx *cli.Context) error {
 	}
 	outputFilePath := cCtx.Args().Get(2)
 
-	commons, err := powersoftau.ReadChallenge(challengeFilePath, power)
-	if err != nil {
-		return err
-	}
-
 	outputFile, err := os.Create(outputFilePath)
 	if err != nil {
 		return err
 	}
 	defer outputFile.Close()
 
-	return powersoftau.WritePhase1(outputFile, &commons)
+	output := bufio.NewWriter(outputFile)
+	if err := powersoftau.WritePhase1(output, challengeFilePath, power); err != nil {
+		return err
+	}
+	return output.Flush()
 }
 
 func srs(cCtx *cli.Context) error {
@@ -120,17 +118,6 @@ func p2n(cCtx *cli.Context) error {
 	phase2Path := cCtx.Args().Get(2)
 	evalsPath := cCtx.Args().Get(3)
 
-	fmt.Println("reading phase1")
-	phase1File, err := os.Open(phase1Path)
-	if err != nil {
-		return err
-	}
-	defer phase1File.Close()
-	commons, phase1Hash, err := setup.ReadPhase1(bufio.NewReader(phase1File))
-	if err != nil {
-		return fmt.Errorf("reading phase1: %w", err)
-	}
-
 	fmt.Println("reading r1cs")
 	r1cs, err := readR1CS(r1csPath)
 	if err != nil {
@@ -147,38 +134,31 @@ func p2n(cCtx *cli.Context) error {
 		fmt.Println("using provided phase1 beacon hex")
 	}
 
-	if err := setup.SealPhase1(&commons, phase1Hash, beacon); err != nil {
-		return err
-	}
-
-	fmt.Println("initializing phase2")
-	phase2, evals, err := setup.InitializePhase2(r1cs, &commons)
+	phase1File, err := os.Open(phase1Path)
 	if err != nil {
 		return err
 	}
-
-	fmt.Println("writing phase2")
+	defer phase1File.Close()
 	phase2File, err := os.Create(phase2Path)
 	if err != nil {
 		return err
 	}
 	defer phase2File.Close()
-	if _, err := phase2.WriteTo(phase2File); err != nil {
-		return fmt.Errorf("writing phase2: %w", err)
-	}
-
-	// Write evals - serialize manually since Phase2Evaluations doesn't have WriteTo in new API
-	fmt.Println("writing evals")
 	evalsFile, err := os.Create(evalsPath)
 	if err != nil {
 		return err
 	}
 	defer evalsFile.Close()
-	if err := writePhase2Evaluations(&evals, evalsFile); err != nil {
+
+	fmt.Println("initializing phase2")
+	phase2, evals := bufio.NewWriter(phase2File), bufio.NewWriter(evalsFile)
+	if err := setup.InitializePhase2(phase1File, beacon, r1cs, phase2, evals); err != nil {
+		return fmt.Errorf("initializing phase2: %w", err)
+	}
+	if err := phase2.Flush(); err != nil {
 		return err
 	}
-
-	return nil
+	return evals.Flush()
 }
 
 func p2c(cCtx *cli.Context) error {
@@ -333,7 +313,7 @@ func p2v(cCtx *cli.Context) error {
 		return err
 	}
 	fmt.Printf("Verifying contribution with hash: %s\n", hex.EncodeToString(inputHash))
-	if err := origin.Verify(input); err != nil {
+	if err := setup.VerifyContribution(origin, input); err != nil {
 		fmt.Println("Phase2 Verification failed:", err.Error())
 		return err
 	}
@@ -516,75 +496,43 @@ func keys(cCtx *cli.Context) error {
 	}
 	fmt.Println(strings.Repeat("=", 60))
 
-	fmt.Println("reading phase1")
-	phase1File, err := os.Open(phase1Path)
-	if err != nil {
-		return err
-	}
-	defer phase1File.Close()
-	commons, phase1Hash, err := setup.ReadPhase1(bufio.NewReader(phase1File))
-	if err != nil {
-		return fmt.Errorf("reading phase1: %w", err)
-	}
-
-	fmt.Println("reading phase2")
-	phase2 := &mpcsetup.Phase2{}
-	phase2File, err := os.Open(phase2Path)
-	if err != nil {
-		return err
-	}
-	defer phase2File.Close()
-	if _, err := phase2.ReadFrom(phase2File); err != nil {
-		return fmt.Errorf("reading phase2: %w", err)
-	}
-
-	fmt.Println("reading evals")
-	evalsFile, err := os.Open(evalsPath)
-	if err != nil {
-		return err
-	}
-	defer evalsFile.Close()
-	evals, err := readPhase2Evaluations(bufio.NewReader(evalsFile))
-	if err != nil {
-		return err
-	}
-
 	fmt.Println("reading r1cs")
 	if _, err := readR1CS(r1csPath); err != nil {
 		return err
 	}
 
-	fmt.Println("extracting keys")
-	if err := setup.SealPhase1(&commons, phase1Hash, phase1Beacon); err != nil {
+	phase1File, err := os.Open(phase1Path)
+	if err != nil {
 		return err
 	}
-	pk, vk := phase2.Seal(&commons, evals, phase2Beacon)
-
-	pkTyped := pk.(*groth16.ProvingKey)
-	vkTyped := vk.(*groth16.VerifyingKey)
-
-	fmt.Println("pk written")
-	fmt.Println("cardinality", pkTyped.Domain.Cardinality)
-
+	defer phase1File.Close()
+	phase2File, err := os.Open(phase2Path)
+	if err != nil {
+		return err
+	}
+	defer phase2File.Close()
+	evalsFile, err := os.Open(evalsPath)
+	if err != nil {
+		return err
+	}
+	defer evalsFile.Close()
 	pkFile, err := os.Create("pk")
 	if err != nil {
 		return err
 	}
 	defer pkFile.Close()
-	if err := pkTyped.WriteDump(pkFile); err != nil {
-		return fmt.Errorf("writing pk: %w", err)
-	}
-
 	vkFile, err := os.Create("vk")
 	if err != nil {
 		return err
 	}
 	defer vkFile.Close()
-	if _, err := vkTyped.WriteTo(vkFile); err != nil {
-		return fmt.Errorf("writing vk: %w", err)
-	}
 
-	return nil
+	fmt.Println("extracting keys")
+	pk := bufio.NewWriter(pkFile)
+	if err := setup.WriteKeys(phase1File, phase1Beacon, bufio.NewReader(phase2File), bufio.NewReader(evalsFile), phase2Beacon, pk, vkFile); err != nil {
+		return fmt.Errorf("extracting keys: %w", err)
+	}
+	return pk.Flush()
 }
 
 // readR1CS reads a circuit and checks that it is over the BLS12-381 scalar field, which gnark does not check.
@@ -601,6 +549,9 @@ func readR1CS(path string) (*cs.R1CS, error) {
 	if r1cs.Field().Cmp(ecc.BLS12_381.ScalarField()) != 0 {
 		return nil, errors.New("the r1cs is not over the BLS12-381 scalar field")
 	}
+	// The setup does not read the debug information. With the file buffer it takes 4.5 GB for the SP1 circuit.
+	r1cs.DebugInfo, r1cs.MDebug = nil, nil
+	debug.FreeOSMemory()
 	return r1cs, nil
 }
 

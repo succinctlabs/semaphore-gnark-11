@@ -3,11 +3,15 @@ package main
 import (
 	"log"
 	"os"
+	"runtime/debug"
 
 	"github.com/urfave/cli/v2"
 )
 
 func main() {
+	// The heap is mostly point arrays of several GB, and Go's default lets it double before it collects.
+	debug.SetGCPercent(10)
+
 	app := &cli.App{
 		Name:      "setup",
 		Usage:     "Use this tool to generate parameters of Groth16 via MPC",

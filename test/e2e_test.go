@@ -63,17 +63,12 @@ func TestEndToEnd(t *testing.T) {
 	r1cs := cs.R1CS{}
 	r1cs.ReadFrom(r1csFile)
 
-	commons, err := powersoftau.ReadChallenge(config.ChallengePath, config.Power)
-	if err != nil {
-		panic(err)
-	}
-
 	phase1File, err := os.Create(config.Phase1OutputPath)
 	if err != nil {
 		panic(err)
 	}
 
-	err = powersoftau.WritePhase1(phase1File, &commons)
+	err = powersoftau.WritePhase1(phase1File, config.ChallengePath, config.Power)
 	if err != nil {
 		panic(err)
 	}
@@ -91,7 +86,7 @@ func TestEndToEnd(t *testing.T) {
 
 	phase1Beacon := beaconForTest(t, phase1Round)
 	phase2Beacon := beaconForTest(t, phase2Round)
-	commons = phase1.Seal(phase1Beacon)
+	commons := phase1.Seal(phase1Beacon)
 
 	// Initialize Phase2
 	phase2 := &mpcsetup.Phase2{}
