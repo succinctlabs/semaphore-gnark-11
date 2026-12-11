@@ -19,13 +19,14 @@ import (
 	"github.com/aws/aws-sdk-go/aws/credentials"
 	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/s3"
-	groth16 "github.com/consensys/gnark/backend/groth16/bn254"
-	"github.com/consensys/gnark/backend/groth16/bn254/mpcsetup"
+	"github.com/consensys/gnark-crypto/ecc"
+	groth16 "github.com/consensys/gnark/backend/groth16/bls12-381"
+	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
 	"github.com/consensys/gnark/backend/solidity"
-	cs "github.com/consensys/gnark/constraint/bn254"
+	cs "github.com/consensys/gnark/constraint/bls12-381"
 	"github.com/mattstam/semaphore-gnark-11/drand"
+	"github.com/mattstam/semaphore-gnark-11/powersoftau"
 	"github.com/urfave/cli/v2"
-	deserializer "github.com/worldcoin/ptau-deserializer/deserialize"
 )
 
 const Region = "us-west-1"
@@ -55,19 +56,18 @@ func beaconFromContext(cCtx *cli.Context, roundFlag string) ([]byte, uint64, err
 
 func p1i(cCtx *cli.Context) error {
 	// sanity check
-	if cCtx.Args().Len() != 2 {
+	if cCtx.Args().Len() != 3 {
 		return errors.New("please provide the correct arguments")
 	}
 
-	ptauFilePath := cCtx.Args().Get(0)
-	outputFilePath := cCtx.Args().Get(1)
-
-	ptau, err := deserializer.ReadPtau(ptauFilePath)
+	challengeFilePath := cCtx.Args().Get(0)
+	power, err := strconv.Atoi(cCtx.Args().Get(1))
 	if err != nil {
 		return err
 	}
+	outputFilePath := cCtx.Args().Get(2)
 
-	phase1, err := deserializer.ConvertPtauToPhase1(ptau)
+	commons, err := powersoftau.ReadChallenge(challengeFilePath, power)
 	if err != nil {
 		return err
 	}
@@ -78,12 +78,34 @@ func p1i(cCtx *cli.Context) error {
 	}
 	defer outputFile.Close()
 
-	_, err = phase1.WriteTo(outputFile)
+	return powersoftau.WritePhase1(outputFile, &commons)
+}
+
+func srs(cCtx *cli.Context) error {
+	if cCtx.Args().Len() != 3 {
+		return errors.New("please provide the correct arguments")
+	}
+
+	challengeFilePath := cCtx.Args().Get(0)
+	size, err := strconv.Atoi(cCtx.Args().Get(1))
+	if err != nil {
+		return err
+	}
+	outputFilePath := cCtx.Args().Get(2)
+
+	kzgSrs, err := powersoftau.ReadKzgSrs(challengeFilePath, size)
 	if err != nil {
 		return err
 	}
 
-	return nil
+	outputFile, err := os.Create(outputFilePath)
+	if err != nil {
+		return err
+	}
+	defer outputFile.Close()
+
+	_, err = kzgSrs.WriteTo(outputFile)
+	return err
 }
 
 func p2n(cCtx *cli.Context) error {
@@ -108,14 +130,9 @@ func p2n(cCtx *cli.Context) error {
 	}
 
 	fmt.Println("reading r1cs")
-	r1csFile, err := os.Open(r1csPath)
+	r1cs, err := readR1CS(r1csPath)
 	if err != nil {
 		return err
-	}
-	defer r1csFile.Close()
-	r1cs := &cs.R1CS{}
-	if _, err := r1cs.ReadFrom(r1csFile); err != nil {
-		return fmt.Errorf("reading r1cs: %w", err)
 	}
 
 	beacon, round, err := beaconFromContext(cCtx, "beacon-round")
@@ -527,14 +544,8 @@ func keys(cCtx *cli.Context) error {
 	}
 
 	fmt.Println("reading r1cs")
-	r1cs := &cs.R1CS{}
-	r1csFile, err := os.Open(r1csPath)
-	if err != nil {
+	if _, err := readR1CS(r1csPath); err != nil {
 		return err
-	}
-	defer r1csFile.Close()
-	if _, err := r1cs.ReadFrom(r1csFile); err != nil {
-		return fmt.Errorf("reading r1cs: %w", err)
 	}
 
 	fmt.Println("extracting keys")
@@ -566,6 +577,23 @@ func keys(cCtx *cli.Context) error {
 	}
 
 	return nil
+}
+
+// readR1CS reads a circuit and checks that it is over the BLS12-381 scalar field, which gnark does not check.
+func readR1CS(path string) (*cs.R1CS, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	r1cs := &cs.R1CS{}
+	if _, err := r1cs.ReadFrom(file); err != nil {
+		return nil, fmt.Errorf("reading r1cs: %w", err)
+	}
+	if r1cs.Field().Cmp(ecc.BLS12_381.ScalarField()) != 0 {
+		return nil, errors.New("the r1cs is not over the BLS12-381 scalar field")
+	}
+	return r1cs, nil
 }
 
 func sol(cCtx *cli.Context) error {

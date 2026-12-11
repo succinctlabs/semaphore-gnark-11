@@ -8,7 +8,7 @@ This repo is adapted from Worldcoin's [Semaphore Merkle Tree Batcher](http://git
 
 Each groth16 proof of a circuit requires a trusted setup that has 2 parts: a phase 1 which is also known as a "Powers of Tau ceremony" which is universal (the same one can be used for any circuit) and a phase2 which is circuit-specific, meaning that you need to a separate phase2 for every single circuit. In order to create an SRS to generate verifying keys for SMTB we would like many different members from different organizations to participate in the phase 2 of the trusted setup.
 
-For the phase 1 we will be reusing the setup done by the joint effort of many community members, it is a powers of tau ceremony with 54 different contributions ([more info here](https://github.com/privacy-scaling-explorations/perpetualpowersoftau)). A list of downloadable `.ptau` files can be found [here](https://github.com/iden3/snarkjs/blob/master/README.md#7-prepare-phase-2).
+For the phase 1 we will be reusing the setup done by the joint effort of many community members, it is a powers of tau ceremony over BLS12-381 with 19 different contributions that was run for the Filecoin launch ([more info here](https://github.com/arielgabizon/perpetualpowersoftau)). Its output is the 77 GB file `challenge_19`, which can be downloaded from [Filecoin](https://trusted-setup.filecoin.io/phase1/challenge_19) or from [Avail's mirror](https://srs.availproject.org/challenge_19). The output of `b2sum challenge_19` must be the hash of the `new_challenge` file in the [attestation of the last contribution](https://github.com/arielgabizon/perpetualpowersoftau/tree/master/0018_GolemFactory_response).
 
 ## Pre-requisites
 
@@ -81,14 +81,14 @@ Ok!
 
 ### Requirements
 
-- Go 1.23+
+- Go 1.26+
 - Docker and docker-compose (for the e2e test)
 - Python 3.10+ and [uv](https://github.com/astral-sh/uv) (for the e2e test)
 - **Drand beacons**: Tests use hardcoded drand beacon rounds for deterministic, reproducible key generation
 
 ### Unit tests (Go)
 
-The Go test suite runs the trusted setup pipeline in-process (no S3, no Docker). It uses hardcoded drand beacon values for Phase1 and Phase2 sealing. A script handles artifact cleanup, PTAU download, and running the tests in the correct order:
+The Go test suite runs the trusted setup pipeline in-process (no S3, no Docker). It uses hardcoded drand beacon values for Phase1 and Phase2 sealing. A script handles artifact cleanup, generating a small challenge file, and running the tests in the correct order:
 
 ```bash
 ./scripts/run_go_tests.sh
@@ -110,6 +110,8 @@ This test uses drand rounds 1000 (Phase1 beacon) and 2000 (Phase2 beacon) for de
 
 ## Reproducing keys from trusted setup transcript
 
+The v6.0.0 keys are on BN254. Reproduce them with the last BN254 version of this tool, `git checkout 6d6ebc3`.
+
 Run the following commands. The trusted setup transcript is very big, so make sure you have a stable internet connection.
 
 ```bash
@@ -130,6 +132,6 @@ go build
 
 This repository is a fork of the [zkbnb-setup](https://github.com/bnb-chain/zkbnb-setup/) repository. We would like to thank the authors of the original repository for their work as this project is a slight tweak of the original work to fit our needs.
 
-We appreciate the community efforts to generate [a good universal SRS](https://github.com/privacy-scaling-explorations/perpetualpowersoftau) for everyone's benefit to use and for the [iden3 team for building [snarkjs](https://github.com/iden3/snarkjs).
+We appreciate the community efforts to generate [a good universal SRS](https://github.com/arielgabizon/perpetualpowersoftau) for everyone's benefit to use and for the [iden3 team for building [snarkjs](https://github.com/iden3/snarkjs).
 
 Also a special thank you to [Kobi Gurkan](https://twitter.com/kobigurk) for his contributions to the [ptau-deserialzier](https://github.com/worldcoin/ptau-deserializer) tool and his advice on the trusted setup process.

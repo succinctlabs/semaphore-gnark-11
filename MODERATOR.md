@@ -2,19 +2,28 @@
 
 ## Prerequisites
 
-- Go 1.23+
+- Go 1.26+
 - Docker and docker-compose (for the e2e test)
 - Python 3.10+ and [uv](https://github.com/astral-sh/uv) (for the e2e test)
 - **Drand beacons**: Tests use hardcoded drand beacon rounds for deterministic, reproducible key generation
-- A clone of sp1. Last tested on (this commit)[https://github.com/succinctlabs/sp1/tree/3800bc387db4fe2c47cbc5055a364732a5f3e3dd]. Make sure you can build sp1 from source.
+- A clone of sp1. Last tested on (this commit)[https://github.com/succinctlabs/sp1/tree/4ebae9b7e5b5f7aa326f8c6a6b1a7d94f97247b3]. Make sure you can build sp1 from source.
 
 ## Build the circuit
+
+The PLONK circuit needs a KZG SRS. This tool extracts it from the `challenge_19` file of the phase 1 ceremony. The [README](README.md) says where to download that file and how to check its hash. From this repo root, run
+
+```bash
+go build
+./semaphore-gnark-11 srs <challenge-path> 33554435 srs.bin
+```
+
+`33554435` is 2^25 + 3. gnark needs 3 more G1 points than the size of the PLONK domain, which is 2^25.
 
 From the sp1 repo root, run
 
 ```bash
 cd crates/prover
-make build-circuits
+make build-circuits PLONK_SRS=<path-to-srs.bin>
 ```
 
 This will generate the circuit files in `crates/prover/build/groth16`.
@@ -26,11 +35,12 @@ From this repo root, first make sure `build` and `trusted-setup` are cleared. Th
 ```bash
 bash scripts/create-public-s3-bucket.sh <bucket-name>
 go build
-python3 scripts/initialize_trusted_setup.py --bucket-name <bucket-name> --circuit-path <circuit-path>/groth16_circuit.bin --contribution-count <num-contributors> --phase1-beacon-round <first-beacon-round> --phase2-beacon-round <last-beacon-round>
+python3 scripts/initialize_trusted_setup.py --bucket-name <bucket-name> --challenge-path <challenge-path> --circuit-path <circuit-path>/groth16_circuit.bin --contribution-count <num-contributors> --phase1-beacon-round <first-beacon-round> --phase2-beacon-round <last-beacon-round>
 ```
 
 where:
 - `<bucket-name>` is the name of the S3 bucket to use for the ceremony.
+- `<challenge-path>` is the path to the `challenge_19` file of the phase 1 ceremony. The [README](README.md) says where to download it. The script checks its hash.
 - `<circuit-path>` is the path to the circuit file generated in the previous step. It's `<sp1-repo-root>/crates/prover/build/groth16_circuit.bin`.
 - `<num-contributors>` is the number of contributors to the ceremony.
 - `<first-beacon-round>` is the drand beacon round to use for phase 1 randomness.

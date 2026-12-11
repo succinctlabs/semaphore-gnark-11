@@ -4,8 +4,8 @@ import (
 	"encoding/binary"
 	"io"
 
-	curve "github.com/consensys/gnark-crypto/ecc/bn254"
-	"github.com/consensys/gnark/backend/groth16/bn254/mpcsetup"
+	curve "github.com/consensys/gnark-crypto/ecc/bls12-381"
+	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
 )
 
 // writePhase2Evaluations serializes Phase2Evaluations to a writer

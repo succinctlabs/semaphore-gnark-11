@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/consensys/gnark-crypto/ecc/bn254"
+	bls12381 "github.com/consensys/gnark-crypto/ecc/bls12-381"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
 )
@@ -16,7 +16,7 @@ func TestGenerateR1CS(t *testing.T) {
 	}
 
 	var circuit Circuit
-	ccs, err := frontend.Compile(bn254.ID.ScalarField(), r1cs.NewBuilder, &circuit)
+	ccs, err := frontend.Compile(bls12381.ID.ScalarField(), r1cs.NewBuilder, &circuit)
 	if err != nil {
 		t.Fatal(err)
 	}
