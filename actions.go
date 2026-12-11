@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -26,6 +27,7 @@ import (
 	cs "github.com/consensys/gnark/constraint/bls12-381"
 	"github.com/mattstam/semaphore-gnark-11/drand"
 	"github.com/mattstam/semaphore-gnark-11/powersoftau"
+	"github.com/mattstam/semaphore-gnark-11/setup"
 	"github.com/urfave/cli/v2"
 )
 
@@ -124,8 +126,8 @@ func p2n(cCtx *cli.Context) error {
 		return err
 	}
 	defer phase1File.Close()
-	phase1 := &mpcsetup.Phase1{}
-	if _, err := phase1.ReadFrom(phase1File); err != nil {
+	commons, phase1Hash, err := setup.ReadPhase1(bufio.NewReader(phase1File))
+	if err != nil {
 		return fmt.Errorf("reading phase1: %w", err)
 	}
 
@@ -145,11 +147,13 @@ func p2n(cCtx *cli.Context) error {
 		fmt.Println("using provided phase1 beacon hex")
 	}
 
-	commons := phase1.Seal(beacon)
+	setup.SealPhase1(&commons, phase1Hash, beacon)
 
 	fmt.Println("initializing phase2")
-	phase2 := &mpcsetup.Phase2{}
-	evals := phase2.Initialize(r1cs, &commons)
+	phase2, evals, err := setup.InitializePhase2(r1cs, &commons)
+	if err != nil {
+		return err
+	}
 
 	fmt.Println("writing phase2")
 	phase2File, err := os.Create(phase2Path)
@@ -511,13 +515,13 @@ func keys(cCtx *cli.Context) error {
 	fmt.Println(strings.Repeat("=", 60))
 
 	fmt.Println("reading phase1")
-	phase1 := &mpcsetup.Phase1{}
 	phase1File, err := os.Open(phase1Path)
 	if err != nil {
 		return err
 	}
 	defer phase1File.Close()
-	if _, err := phase1.ReadFrom(phase1File); err != nil {
+	commons, phase1Hash, err := setup.ReadPhase1(bufio.NewReader(phase1File))
+	if err != nil {
 		return fmt.Errorf("reading phase1: %w", err)
 	}
 
@@ -538,7 +542,7 @@ func keys(cCtx *cli.Context) error {
 		return err
 	}
 	defer evalsFile.Close()
-	evals, err := readPhase2Evaluations(evalsFile)
+	evals, err := readPhase2Evaluations(bufio.NewReader(evalsFile))
 	if err != nil {
 		return err
 	}
@@ -549,7 +553,7 @@ func keys(cCtx *cli.Context) error {
 	}
 
 	fmt.Println("extracting keys")
-	commons := phase1.Seal(phase1Beacon)
+	setup.SealPhase1(&commons, phase1Hash, phase1Beacon)
 	pk, vk := phase2.Seal(&commons, evals, phase2Beacon)
 
 	pkTyped := pk.(*groth16.ProvingKey)
