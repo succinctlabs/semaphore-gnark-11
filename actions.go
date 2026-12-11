@@ -81,19 +81,76 @@ func p1i(cCtx *cli.Context) error {
 	return output.Flush()
 }
 
+func p1c(cCtx *cli.Context) error {
+	if cCtx.Args().Len() != 2 {
+		return errors.New("please provide the correct arguments")
+	}
+
+	input, err := os.Open(cCtx.Args().Get(0))
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	outputFile, err := os.Create(cCtx.Args().Get(1))
+	if err != nil {
+		return err
+	}
+	defer outputFile.Close()
+
+	fmt.Printf("Generating contribution\n")
+	hash := sha256.New()
+	output := bufio.NewWriter(io.MultiWriter(outputFile, hash))
+	if err := setup.ContributePhase1(input, output); err != nil {
+		return err
+	}
+	if err := output.Flush(); err != nil {
+		return err
+	}
+	fmt.Printf("Contribution Hash: %s\n", hex.EncodeToString(hash.Sum(nil)))
+	return nil
+}
+
+func p1v(cCtx *cli.Context) error {
+	if cCtx.Args().Len() != 2 {
+		return errors.New("please provide the correct arguments")
+	}
+
+	prev, err := os.Open(cCtx.Args().Get(0))
+	if err != nil {
+		return err
+	}
+	defer prev.Close()
+	next, err := os.Open(cCtx.Args().Get(1))
+	if err != nil {
+		return err
+	}
+	defer next.Close()
+
+	if err := setup.VerifyPhase1(prev, next); err != nil {
+		fmt.Println("Phase1 Verification failed:", err.Error())
+		return err
+	}
+	fmt.Printf("Ok!\n")
+	return nil
+}
+
 func srs(cCtx *cli.Context) error {
 	if cCtx.Args().Len() != 3 {
 		return errors.New("please provide the correct arguments")
 	}
 
-	challengeFilePath := cCtx.Args().Get(0)
+	phase1File, err := os.Open(cCtx.Args().Get(0))
+	if err != nil {
+		return err
+	}
+	defer phase1File.Close()
 	size, err := strconv.Atoi(cCtx.Args().Get(1))
 	if err != nil {
 		return err
 	}
 	outputFilePath := cCtx.Args().Get(2)
 
-	kzgSrs, err := powersoftau.ReadKzgSrs(challengeFilePath, size)
+	kzgSrs, err := setup.KzgSrs(phase1File, size)
 	if err != nil {
 		return err
 	}

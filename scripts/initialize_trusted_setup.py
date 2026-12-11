@@ -3,12 +3,10 @@
 Initialize a trusted setup ceremony and generate contributor messages.
 
 This script:
-1. Checks the hash of the Powers of Tau challenge file
-2. Imports phase1 from the challenge file
-3. Initializes phase2 for the circuit
-4. Uploads initial phase2 to S3
-5. Generates presigned URLs for contributors
-6. Creates message files for each contributor
+1. Initializes phase2 for the circuit from the last phase1 contribution, trusted-setup/phase1
+2. Uploads initial phase2 to S3
+3. Generates presigned URLs for contributors
+4. Creates message files for each contributor
 
 Requires:
 - AWS credentials configured (for S3 upload and presigned URL generation)
@@ -16,7 +14,6 @@ Requires:
 """
 
 import argparse
-import hashlib
 import sys
 from pathlib import Path
 
@@ -25,20 +22,9 @@ from trusted_setup import (
     build_binary,
     generate_messages,
     generate_presigned_urls,
-    phase1_import,
     phase2_init,
     phase2_upload,
     save_beacon_rounds,
-)
-
-# Configuration
-NB_CONSTRAINTS_LOG2 = 24
-
-# BLAKE2b hash of Filecoin's challenge_19, as attested by the last participant of that ceremony:
-# https://github.com/arielgabizon/perpetualpowersoftau/tree/master/0018_GolemFactory_response
-CHALLENGE_BLAKE2B = (
-    "5a26015ba27d8164152407da8f9b87e47593f17ae4c260e467bac2ba9dda6f66"
-    "c15fa352487604d1350ef33a3bfedb0d99e37b619161e27545017366274df76b"
 )
 
 # Paths
@@ -58,7 +44,6 @@ def main() -> int:
 Example:
     python scripts/initialize_trusted_setup.py \\
         --bucket-name my-trusted-setup-bucket \\
-        --challenge-path /path/to/challenge_19 \\
         --circuit-path /path/to/circuit.bin \\
         --contribution-count 5 \\
         --phase1-beacon-round 1234567 \\
@@ -69,12 +54,6 @@ Example:
         "--bucket-name",
         required=True,
         help="S3 bucket name for storing ceremony files",
-    )
-    parser.add_argument(
-        "--challenge-path",
-        required=True,
-        type=Path,
-        help="Path to Filecoin's challenge_19 Powers of Tau file",
     )
     parser.add_argument(
         "--circuit-path",
@@ -103,8 +82,8 @@ Example:
 
     args = parser.parse_args()
 
-    if not args.challenge_path.exists():
-        print(f"Error: Challenge file not found: {args.challenge_path}")
+    if not PHASE1_PATH.exists():
+        print(f"Error: The last phase1 contribution was not found: {PHASE1_PATH}")
         return 1
 
     if not args.circuit_path.exists():
@@ -127,7 +106,7 @@ Example:
     print("Trusted Setup Initialization")
     print("=" * 60)
     print(f"Bucket: {args.bucket_name}")
-    print(f"Challenge: {args.challenge_path}")
+    print(f"Phase1: {PHASE1_PATH}")
     print(f"Circuit: {args.circuit_path}")
     print(f"Contributors: {args.contribution_count}")
     print(f"Phase1 beacon round: {args.phase1_beacon_round}")
@@ -141,15 +120,6 @@ Example:
     try:
         build_binary()
 
-        print("Hashing the challenge file...")
-        digest = hashlib.blake2b()
-        with open(args.challenge_path, "rb") as challenge:
-            while chunk := challenge.read(1 << 24):
-                digest.update(chunk)
-        if digest.hexdigest() != CHALLENGE_BLAKE2B:
-            raise RuntimeError(f"{args.challenge_path} is not Filecoin's challenge_19")
-
-        phase1_import(args.challenge_path, NB_CONSTRAINTS_LOG2, PHASE1_PATH)
         phase2_init(
             PHASE1_PATH,
             args.circuit_path,
