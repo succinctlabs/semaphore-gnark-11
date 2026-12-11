@@ -46,6 +46,8 @@ where:
 - `<first-beacon-round>` is the drand beacon round to use for phase 1 randomness.
 - `<last-beacon-round>` is the drand beacon round to use for phase 2 randomness (used during finalization).
 
+`go build -tags cuda` (with the CUDA toolkit) or, on macOS, `go build -tags metal` runs the slowest parts of `p2n` and `key` on the GPU.
+
 **Important**: The beacon rounds are saved to `trusted-setup/beacon-rounds.txt` for reproducibility. This ensures that the proving keys can be fully reproduced from the artifacts in the `trusted-setup` directory.
 
 This script will output some messages in `trusted-setup/messages` directory. Send them to the people you want to contribute to the ceremony.

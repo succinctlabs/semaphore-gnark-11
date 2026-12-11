@@ -147,7 +147,9 @@ func p2n(cCtx *cli.Context) error {
 		fmt.Println("using provided phase1 beacon hex")
 	}
 
-	setup.SealPhase1(&commons, phase1Hash, beacon)
+	if err := setup.SealPhase1(&commons, phase1Hash, beacon); err != nil {
+		return err
+	}
 
 	fmt.Println("initializing phase2")
 	phase2, evals, err := setup.InitializePhase2(r1cs, &commons)
@@ -553,7 +555,9 @@ func keys(cCtx *cli.Context) error {
 	}
 
 	fmt.Println("extracting keys")
-	setup.SealPhase1(&commons, phase1Hash, phase1Beacon)
+	if err := setup.SealPhase1(&commons, phase1Hash, phase1Beacon); err != nil {
+		return err
+	}
 	pk, vk := phase2.Seal(&commons, evals, phase2Beacon)
 
 	pkTyped := pk.(*groth16.ProvingKey)
