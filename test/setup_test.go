@@ -15,14 +15,23 @@ import (
 )
 
 func TestSetupMatchesGnark(t *testing.T) {
-	for name, circuit := range map[string]frontend.Circuit{"mimc": &Circuit{}, "commitments": &commitmentCircuit{}} {
+	type variant struct {
+		circuit        frontend.Circuit
+		phase1Multiple uint64
+	}
+	for name, v := range map[string]variant{
+		"mimc":           {&Circuit{}, 1},
+		"commitments":    {&commitmentCircuit{}, 1},
+		"larger phase 1": {&Circuit{}, 4},
+	} {
 		t.Run(name, func(t *testing.T) {
-			ccs, err := frontend.Compile(ecc.BLS12_381.ScalarField(), r1cs.NewBuilder, circuit)
+			ccs, err := frontend.Compile(ecc.BLS12_381.ScalarField(), r1cs.NewBuilder, v.circuit)
 			if err != nil {
 				t.Fatal(err)
 			}
 			system := ccs.(*cs.R1CS)
-			phase1 := mpcsetup.NewPhase1(ecc.NextPowerOfTwo(uint64(system.GetNbConstraints())))
+			size := ecc.NextPowerOfTwo(uint64(system.GetNbConstraints()))
+			phase1 := mpcsetup.NewPhase1(v.phase1Multiple * size)
 			phase1.Contribute()
 			var phase1Bytes bytes.Buffer
 			if _, err := phase1.WriteTo(&phase1Bytes); err != nil {
@@ -31,6 +40,8 @@ func TestSetupMatchesGnark(t *testing.T) {
 			phase1Beacon, phase2Beacon := []byte("phase 1 beacon"), []byte("phase 2 beacon")
 
 			commons := phase1.Seal(phase1Beacon)
+			commons.G1.Tau, commons.G2.Tau = commons.G1.Tau[:2*size-1], commons.G2.Tau[:size]
+			commons.G1.AlphaTau, commons.G1.BetaTau = commons.G1.AlphaTau[:size], commons.G1.BetaTau[:size]
 			var wantPhase2 mpcsetup.Phase2
 			wantEvals := wantPhase2.Initialize(system, &commons)
 			var wantPhase2Bytes bytes.Buffer

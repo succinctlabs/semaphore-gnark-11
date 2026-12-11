@@ -94,6 +94,13 @@ def phase1_import(challenge_path: Path, log2: int, phase1_path: Path, env: dict 
     run_cmd([str(BINARY), "p1i", str(challenge_path), str(log2), str(phase1_path)], env=env)
 
 
+def phase1_contribute(previous_path: Path, phase1_path: Path, env: dict | None = None) -> None:
+    """Add a contribution to phase1 and verify it."""
+    print("Contributing to phase1...")
+    run_cmd([str(BINARY), "p1c", str(previous_path), str(phase1_path)], env=env)
+    run_cmd([str(BINARY), "p1v", str(previous_path), str(phase1_path)], env=env)
+
+
 def phase2_init(
     phase1_path: Path,
     circuit_path: Path,

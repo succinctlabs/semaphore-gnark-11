@@ -29,6 +29,7 @@ from trusted_setup import (
     generate_challenge,
     generate_presigned_urls,
     generate_r1cs,
+    phase1_contribute,
     phase1_import,
     phase2_contribute,
     phase2_init,
@@ -137,8 +138,9 @@ def main() -> int:
         start_minio()
         minio_started = True
 
-        # Phase 1: Import
-        phase1_import(CHALLENGE_PATH, NB_CONSTRAINTS_LOG2, PHASE1_PATH, env=MINIO_ENV)
+        # Phase 1: Import and contribute
+        phase1_import(CHALLENGE_PATH, NB_CONSTRAINTS_LOG2, TRUSTED_SETUP_DIR / "phase1-0", env=MINIO_ENV)
+        phase1_contribute(TRUSTED_SETUP_DIR / "phase1-0", PHASE1_PATH, env=MINIO_ENV)
 
         # Phase 2: Initialize
         phase2_init(

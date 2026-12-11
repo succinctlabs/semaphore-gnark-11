@@ -8,13 +8,38 @@
 - **Drand beacons**: Tests use hardcoded drand beacon rounds for deterministic, reproducible key generation
 - A clone of sp1. Last tested on (this commit)[https://github.com/succinctlabs/sp1/tree/4ebae9b7e5b5f7aa326f8c6a6b1a7d94f97247b3]. Make sure you can build sp1 from source.
 
-## Build the circuit
+## Phase 1
 
-The PLONK circuit needs a KZG SRS. This tool extracts it from the `challenge_19` file of the phase 1 ceremony. The [README](README.md) says where to download that file and how to check its hash. From this repo root, run
+Phase 1 starts from the `challenge_19` file of the Filecoin ceremony. The [README](README.md) says where to download that file and how to check its hash. From this repo root, run
 
 ```bash
 go build
-./semaphore-gnark-11 srs <challenge-path> 33554435 srs.bin
+mkdir trusted-setup
+./semaphore-gnark-11 p1i <challenge-path> 25 trusted-setup/phase1-0
+```
+
+`25` makes a phase 1 for circuits of up to 2^25 constraints. It holds the first 2^26 - 1 powers of tau in G1 and the first 2^25 in G2. The PLONK SRS and the Groth16 circuit need no more, and the file takes 9.7 GB. `sha256sum trusted-setup/phase1-0` must print `8b7838f0f26e108395a028db9be59147f26bfba988ed6e6649ba0ee4fff3b89f`.
+
+Each participant adds a contribution to the file of the participant before. The first participant runs
+
+```bash
+./semaphore-gnark-11 p1c trusted-setup/phase1-0 trusted-setup/phase1-1
+```
+
+Verify each contribution before you give it to the next participant:
+
+```bash
+./semaphore-gnark-11 p1v trusted-setup/phase1-0 trusted-setup/phase1-1
+```
+
+Keep all these files in `trusted-setup`, and name the last contribution `trusted-setup/phase1`.
+
+## Build the circuit
+
+The PLONK circuit needs a KZG SRS. This tool extracts it from phase 1:
+
+```bash
+./semaphore-gnark-11 srs trusted-setup/phase1 33554435 srs.bin
 ```
 
 `33554435` is 2^25 + 3. gnark needs 3 more G1 points than the size of the PLONK domain, which is 2^25.
@@ -30,17 +55,16 @@ This will generate the circuit files in `crates/prover/build/groth16`.
 
 ## Start the trusted setup ceremony.
 
-From this repo root, first make sure `build` and `trusted-setup` are cleared. Then run:
+From this repo root, first make sure `build` is cleared and `trusted-setup` holds only the phase 1 files. Then run:
 
 ```bash
 bash scripts/create-public-s3-bucket.sh <bucket-name>
 go build
-python3 scripts/initialize_trusted_setup.py --bucket-name <bucket-name> --challenge-path <challenge-path> --circuit-path <circuit-path>/groth16_circuit.bin --contribution-count <num-contributors> --phase1-beacon-round <first-beacon-round> --phase2-beacon-round <last-beacon-round>
+python3 scripts/initialize_trusted_setup.py --bucket-name <bucket-name> --circuit-path <circuit-path>/groth16_circuit.bin --contribution-count <num-contributors> --phase1-beacon-round <first-beacon-round> --phase2-beacon-round <last-beacon-round>
 ```
 
 where:
 - `<bucket-name>` is the name of the S3 bucket to use for the ceremony.
-- `<challenge-path>` is the path to the `challenge_19` file of the phase 1 ceremony. The [README](README.md) says where to download it. The script checks its hash.
 - `<circuit-path>` is the path to the circuit file generated in the previous step. It's `<sp1-repo-root>/crates/prover/build/groth16_circuit.bin`.
 - `<num-contributors>` is the number of contributors to the ceremony.
 - `<first-beacon-round>` is the drand beacon round to use for phase 1 randomness.

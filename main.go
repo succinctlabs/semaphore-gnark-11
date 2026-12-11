@@ -25,11 +25,25 @@ func main() {
 				Description: "Convert the first 2^power powers of a powersoftau challenge file into gnark's phase1 format",
 				Action:      p1i,
 			},
-			/* ----------------------------- KZG SRS Import ----------------------------- */
+			/* --------------------------- Phase 1 Contribute --------------------------- */
+			{
+				Name:        "p1c",
+				Usage:       "p1c <inputPh1> <outputPh1>",
+				Description: "contribute phase 1 randomness",
+				Action:      p1c,
+			},
+			/* ----------------------------- Phase 1 Verify ----------------------------- */
+			{
+				Name:        "p1v",
+				Usage:       "p1v <previousPh1> <outputPh1>",
+				Description: "verify that the second phase 1 file is a contribution to the first",
+				Action:      p1v,
+			},
+			/* ----------------------------- KZG SRS Export ----------------------------- */
 			{
 				Name:        "srs",
-				Usage:       "srs <inputChallenge> <size> <outputSrs>",
-				Description: "Convert the first <size> G1 powers of a powersoftau challenge file into a gnark KZG SRS for PLONK",
+				Usage:       "srs <inputPh1> <size> <outputSrs>",
+				Description: "Convert the first <size> G1 powers of a phase 1 into a gnark KZG SRS for PLONK",
 				Action:      srs,
 			},
 			/* --------------------------- Phase 2 Initialize --------------------------- */
