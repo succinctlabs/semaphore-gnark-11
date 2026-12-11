@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/consensys/gnark-crypto/ecc"
 	curve "github.com/consensys/gnark-crypto/ecc/bls12-381"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr/fft"
@@ -40,8 +41,8 @@ func InitializePhase2(file io.ReaderAt, beacon []byte, r1cs *cs.R1CS, phase2Out,
 	if err != nil {
 		return err
 	}
-	n := phase1.n
-	if n < r1cs.GetNbConstraints() {
+	n := int(ecc.NextPowerOfTwo(uint64(r1cs.GetNbConstraints())))
+	if n > phase1.n {
 		return errors.New("the circuit has more constraints than the phase 1 has powers")
 	}
 	domain := fft.NewDomain(uint64(n), fft.WithoutPrecompute())
@@ -265,7 +266,7 @@ func WriteKeys(file io.ReaderAt, phase1Beacon []byte, phase2In, evalsIn io.Reade
 	sealedPk, vk := phase2.Seal(&commons, &evals, phase2Beacon)
 	pk := sealedPk.(*groth16.ProvingKey)
 	// gnark writes these fields of the domain and not its tables, which take 2 GB for 2^24 constraints.
-	domain := fft.NewDomain(uint64(phase1.n), fft.WithoutPrecompute())
+	domain := fft.NewDomain(uint64(len(phase2.Parameters.G1.Z)+1), fft.WithoutPrecompute())
 	pk.Domain.Cardinality, pk.Domain.CardinalityInv = domain.Cardinality, domain.CardinalityInv
 	pk.Domain.Generator, pk.Domain.GeneratorInv = domain.Generator, domain.GeneratorInv
 	pk.G1.A, pk.InfinityA = compact(a)
