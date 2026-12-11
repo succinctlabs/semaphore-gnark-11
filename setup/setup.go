@@ -68,28 +68,37 @@ func ReadPhase1(r io.Reader) (commons mpcsetup.SrsCommons, hash []byte, err erro
 }
 
 // SealPhase1 applies the beacon contribution of gnark's Phase1.Seal.
-func SealPhase1(commons *mpcsetup.SrsCommons, hash, beacon []byte) {
+func SealPhase1(commons *mpcsetup.SrsCommons, hash, beacon []byte) error {
 	contributions := cryptompcsetup.BeaconContributions(hash, []byte("Groth16 MPC Setup - Phase 1"), beacon, 3)
 	tau, alpha, beta := &contributions[0], &contributions[1], &contributions[2]
 	var b big.Int
 	commons.G2.Beta.ScalarMultiplication(&commons.G2.Beta, beta.BigInt(&b))
 	n := len(commons.G2.Tau)
-	parallelize(len(commons.G1.Tau), func(start, end int) {
-		var tauI, scaled fr.Element
-		var b big.Int
-		tauI.Exp(*tau, big.NewInt(int64(start)))
+	tauPowers := make([]fr.Element, len(commons.G1.Tau))
+	alphaTau := make([]fr.Element, n)
+	betaTau := make([]fr.Element, n)
+	parallelize(len(tauPowers), func(start, end int) {
+		tauPowers[start].Exp(*tau, big.NewInt(int64(start)))
 		for i := start; i < end; i++ {
-			commons.G1.Tau[i].ScalarMultiplication(&commons.G1.Tau[i], tauI.BigInt(&b))
-			if i < n {
-				commons.G2.Tau[i].ScalarMultiplication(&commons.G2.Tau[i], &b)
-				scaled.Mul(&tauI, alpha)
-				commons.G1.AlphaTau[i].ScalarMultiplication(&commons.G1.AlphaTau[i], scaled.BigInt(&b))
-				scaled.Mul(&tauI, beta)
-				commons.G1.BetaTau[i].ScalarMultiplication(&commons.G1.BetaTau[i], scaled.BigInt(&b))
+			if i > start {
+				tauPowers[i].Mul(&tauPowers[i-1], tau)
 			}
-			tauI.Mul(&tauI, tau)
+			if i < n {
+				alphaTau[i].Mul(&tauPowers[i], alpha)
+				betaTau[i].Mul(&tauPowers[i], beta)
+			}
 		}
 	})
+	if err := scaleG1(commons.G1.Tau, tauPowers); err != nil {
+		return err
+	}
+	if err := scaleG2(commons.G2.Tau, tauPowers[:n]); err != nil {
+		return err
+	}
+	if err := scaleG1(commons.G1.AlphaTau, alphaTau); err != nil {
+		return err
+	}
+	return scaleG1(commons.G1.BetaTau, betaTau)
 }
 
 // InitializePhase2 returns what gnark's Phase2.Initialize returns.
@@ -99,10 +108,22 @@ func InitializePhase2(r1cs *cs.R1CS, commons *mpcsetup.SrsCommons) (p mpcsetup.P
 		return p, evals, errors.New("the circuit has more constraints than the phase 1 has powers")
 	}
 	domain := fft.NewDomain(uint64(n))
-	tau1 := lagrange(domain, commons.G1.Tau[:n])
-	tau2 := lagrange(domain, commons.G2.Tau)
-	alphaTau1 := lagrange(domain, commons.G1.AlphaTau)
-	betaTau1 := lagrange(domain, commons.G1.BetaTau)
+	tau1, err := lagrangeG1(domain, commons.G1.Tau[:n])
+	if err != nil {
+		return p, evals, err
+	}
+	tau2, err := lagrangeG2(domain, commons.G2.Tau)
+	if err != nil {
+		return p, evals, err
+	}
+	alphaTau1, err := lagrangeG1(domain, commons.G1.AlphaTau)
+	if err != nil {
+		return p, evals, err
+	}
+	betaTau1, err := lagrangeG1(domain, commons.G1.BetaTau)
+	if err != nil {
+		return p, evals, err
+	}
 
 	nbInternal, nbSecret, nbPublic := r1cs.GetNbVariables()
 	nWires := nbInternal + nbSecret + nbPublic
@@ -116,10 +137,15 @@ func InitializePhase2(r1cs *cs.R1CS, commons *mpcsetup.SrsCommons) (p mpcsetup.P
 
 	var g1Terms []term[curve.G1Affine]
 	var g2Terms []term[curve.G2Affine]
-	flush := func() {
-		accumulate(g1Terms, r1cs.Coefficients)
-		accumulate(g2Terms, r1cs.Coefficients)
+	flush := func() error {
+		if err := accumulate(g1Terms, r1cs.Coefficients, scaleG1); err != nil {
+			return err
+		}
+		if err := accumulate(g2Terms, r1cs.Coefficients, scaleG2); err != nil {
+			return err
+		}
 		g1Terms, g2Terms = g1Terms[:0], g2Terms[:0]
+		return nil
 	}
 	it := r1cs.GetR1CIterator()
 	for i, c := 0, it.Next(); c != nil; i, c = i+1, it.Next() {
@@ -136,10 +162,14 @@ func InitializePhase2(r1cs *cs.R1CS, commons *mpcsetup.SrsCommons) (p mpcsetup.P
 			g1Terms = appendTerm(g1Terms, k, t, &tau1[i])
 		}
 		if (i+1)%(1<<12) == 0 {
-			flush()
+			if err := flush(); err != nil {
+				return p, evals, err
+			}
 		}
 	}
-	flush()
+	if err := flush(); err != nil {
+		return p, evals, err
+	}
 
 	_, _, g1, g2 := curve.Generators()
 	p.Parameters.G1.Delta = g1
@@ -216,23 +246,42 @@ func appendTerm[T any](terms []term[T], sums []T, t constraint.Term, base *T) []
 }
 
 // accumulate adds coeff·base to each term's sum.
-func accumulate[T any, P point[T]](terms []term[T], coefficients []fr.Element) {
+func accumulate[T any, P point[T]](terms []term[T], coefficients []fr.Element, scale func([]T, []fr.Element) error) error {
 	// The constant wire is in most constraints, so multiply on all CPUs before each CPU adds to its own wires.
 	products := make([]T, len(terms))
 	parallelize(len(terms), func(start, end int) {
-		var c big.Int
 		for i := start; i < end; i++ {
 			t := &terms[i]
 			switch t.coeff {
-			case constraint.CoeffIdOne:
-				products[i] = *t.base
 			case constraint.CoeffIdMinusOne:
 				P(&products[i]).Neg(t.base)
 			case constraint.CoeffIdTwo:
 				P(&products[i]).Double(t.base)
 			default:
-				P(&products[i]).ScalarMultiplication(t.base, coefficients[t.coeff].BigInt(&c))
+				products[i] = *t.base
 			}
+		}
+	})
+	var general []int
+	for i := range terms {
+		if t := terms[i].coeff; t != constraint.CoeffIdOne && t != constraint.CoeffIdMinusOne && t != constraint.CoeffIdTwo {
+			general = append(general, i)
+		}
+	}
+	bases := make([]T, len(general))
+	scalars := make([]fr.Element, len(general))
+	parallelize(len(general), func(start, end int) {
+		for j := start; j < end; j++ {
+			bases[j] = products[general[j]]
+			scalars[j] = coefficients[terms[general[j]].coeff]
+		}
+	})
+	if err := scale(bases, scalars); err != nil {
+		return err
+	}
+	parallelize(len(general), func(start, end int) {
+		for j := start; j < end; j++ {
+			products[general[j]] = bases[j]
 		}
 	})
 	workers := uint32(runtime.GOMAXPROCS(0))
@@ -247,6 +296,16 @@ func accumulate[T any, P point[T]](terms []term[T], coefficients []fr.Element) {
 		})
 	}
 	wg.Wait()
+	return nil
+}
+
+func scale[T any, P point[T]](points []T, scalars []fr.Element) {
+	parallelize(len(points), func(start, end int) {
+		var b big.Int
+		for i := start; i < end; i++ {
+			P(&points[i]).ScalarMultiplication(&points[i], scalars[i].BigInt(&b))
+		}
+	})
 }
 
 // lagrange returns the Lagrange basis at τ from the powers of τ, as gnark's lagrangeCoeffsG1 does.

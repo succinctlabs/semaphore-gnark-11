@@ -38,7 +38,9 @@ func TestSetupMatchesGnark(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			setup.SealPhase1(&commons, hash, beacon)
+			if err := setup.SealPhase1(&commons, hash, beacon); err != nil {
+				t.Fatal(err)
+			}
 			phase2, evals, err := setup.InitializePhase2(system, &commons)
 			if err != nil {
 				t.Fatal(err)
