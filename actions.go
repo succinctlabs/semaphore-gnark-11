@@ -2,8 +2,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -18,8 +20,10 @@ import (
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/credentials"
+	"github.com/aws/aws-sdk-go/aws/request"
 	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/s3"
+	"github.com/aws/aws-sdk-go/service/s3/s3manager"
 	"github.com/consensys/gnark-crypto/ecc"
 	groth16 "github.com/consensys/gnark/backend/groth16/bls12-381"
 	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
@@ -32,6 +36,9 @@ import (
 )
 
 const Region = "us-west-1"
+
+// S3 takes at most 5 GiB in one part. Tests lower it.
+var phase1PartSize int64 = 5 << 30
 
 // computePhase2Hash computes the hash of a Phase2 by serializing and hashing
 func computePhase2Hash(phase2 *mpcsetup.Phase2) ([]byte, error) {
@@ -81,19 +88,249 @@ func p1i(cCtx *cli.Context) error {
 	return output.Flush()
 }
 
+func p1u(cCtx *cli.Context) error {
+	if cCtx.Args().Len() != 1 {
+		return errors.New("please provide the correct arguments")
+	}
+
+	svc, err := GetS3Service(Region, false)
+	if err != nil {
+		return err
+	}
+	file, err := os.Open("./trusted-setup/phase1-0")
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+
+	_, err = s3manager.NewUploaderWithClient(svc).Upload(&s3manager.UploadInput{
+		Bucket: aws.String(cCtx.Args().Get(0)),
+		Key:    aws.String("phase1-0"),
+		Body:   file,
+	})
+	return err
+}
+
+func p1p(cCtx *cli.Context) error {
+	if cCtx.Args().Len() != 2 {
+		return errors.New("please provide the correct arguments")
+	}
+
+	bucketName := aws.String(cCtx.Args().Get(0))
+	count, err := strconv.Atoi(cCtx.Args().Get(1))
+	if err != nil {
+		return err
+	}
+	imported, err := os.Stat("./trusted-setup/phase1-0")
+	if err != nil {
+		return err
+	}
+	svc, err := GetS3Service(Region, false)
+	if err != nil {
+		return err
+	}
+
+	for i := 1; i <= count; i++ {
+		key := aws.String(fmt.Sprintf("phase1-%d", i))
+		upload, err := svc.CreateMultipartUpload(&s3.CreateMultipartUploadInput{Bucket: bucketName, Key: key})
+		if err != nil {
+			return err
+		}
+		var requests []*request.Request
+		for part := int64(1); part <= imported.Size()/phase1PartSize+1; part++ {
+			req, _ := svc.UploadPartRequest(&s3.UploadPartInput{Bucket: bucketName, Key: key, UploadId: upload.UploadId, PartNumber: aws.Int64(part)})
+			requests = append(requests, req)
+		}
+		complete, _ := svc.CompleteMultipartUploadRequest(&s3.CompleteMultipartUploadInput{Bucket: bucketName, Key: key, UploadId: upload.UploadId})
+
+		fmt.Printf("%d:", i)
+		for _, req := range append(requests, complete) {
+			url, err := req.Presign(7 * 24 * time.Hour)
+			if err != nil {
+				return err
+			}
+			fmt.Printf(" %s", url)
+		}
+		fmt.Println()
+	}
+	return nil
+}
+
+func p1c(cCtx *cli.Context) error {
+	if cCtx.Args().Len() < 3 {
+		return errors.New("please provide the correct arguments")
+	}
+
+	urls := cCtx.Args().Slice()
+	bucketName := urls[len(urls)-1]
+	partUrls, completeUrl := urls[:len(urls)-2], urls[len(urls)-2]
+
+	matches := regexp.MustCompile(`phase1-(\d+)\?`).FindStringSubmatch(completeUrl)
+	if matches == nil {
+		return errors.New("The presigned URL doesn't contain a phase1 object key")
+	}
+	index, err := strconv.Atoi(matches[1])
+	if err != nil {
+		return err
+	}
+
+	svc, err := GetS3Service(Region, true)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("Downloading previous contribution: phase1-%d\n", index-1)
+	inputPath, err := Download(svc, fmt.Sprintf("phase1-%d", index-1), bucketName)
+	if err != nil {
+		return err
+	}
+
+	input, err := os.Open(*inputPath)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	outputFile, err := os.Create(fmt.Sprintf("./trusted-setup/phase1-%d", index))
+	if err != nil {
+		return err
+	}
+	defer outputFile.Close()
+
+	fmt.Printf("Generating contribution\n")
+	hash := sha256.New()
+	output := bufio.NewWriter(io.MultiWriter(outputFile, hash))
+	if err := setup.ContributePhase1(input, output); err != nil {
+		return err
+	}
+	if err := output.Flush(); err != nil {
+		return err
+	}
+
+	fmt.Printf("Uploading contribution: phase1-%d\n", index)
+	info, err := outputFile.Stat()
+	if err != nil {
+		return err
+	}
+	type part struct {
+		PartNumber int
+		ETag       string
+	}
+	upload := struct {
+		XMLName xml.Name `xml:"http://s3.amazonaws.com/doc/2006-03-01/ CompleteMultipartUpload"`
+		Part    []part
+	}{}
+	partSize := (info.Size() + int64(len(partUrls)) - 1) / int64(len(partUrls))
+	for i, url := range partUrls {
+		offset := int64(i) * partSize
+		length := min(partSize, info.Size()-offset)
+		put, err := http.NewRequest(http.MethodPut, url, io.NewSectionReader(outputFile, offset, length))
+		if err != nil {
+			return err
+		}
+		put.ContentLength = length
+		response, err := http.DefaultClient.Do(put)
+		if err != nil {
+			return err
+		}
+		message, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			return fmt.Errorf("Upload failed: Status Code: %d: %s", response.StatusCode, message)
+		}
+		upload.Part = append(upload.Part, part{i + 1, response.Header.Get("ETag")})
+	}
+
+	body, err := xml.Marshal(upload)
+	if err != nil {
+		return err
+	}
+	response, err := http.Post(completeUrl, "application/xml", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	message, err := io.ReadAll(response.Body)
+	if err != nil {
+		return err
+	}
+	// S3 can answer 200 and still report an error in the body.
+	if response.StatusCode != http.StatusOK || bytes.Contains(message, []byte("<Error>")) {
+		return fmt.Errorf("Upload failed: Status Code: %d: %s", response.StatusCode, message)
+	}
+
+	fmt.Printf("Contribution successful!\n")
+	fmt.Printf("Once your contribution has been verified by the coordinator, you can attest for it on social media, providing the following info:\n")
+	fmt.Printf(" - Contribution URL: http://%s.s3.%s.amazonaws.com/phase1-%d\n", bucketName, Region, index)
+	fmt.Printf(" - Contribution Hash: %s\n", hex.EncodeToString(hash.Sum(nil)))
+	return nil
+}
+
+func p1v(cCtx *cli.Context) error {
+	if cCtx.Args().Len() != 2 {
+		return errors.New("please provide the correct arguments")
+	}
+	index, err := strconv.Atoi(cCtx.Args().Get(0))
+	if err != nil {
+		return err
+	}
+	bucketName := cCtx.Args().Get(1)
+
+	svc, err := GetS3Service(Region, true)
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("Downloading origin: phase1-%d\n", index-1)
+	prevPath, err := Download(svc, fmt.Sprintf("phase1-%d", index-1), bucketName)
+	if err != nil {
+		return err
+	}
+	prev, err := os.Open(*prevPath)
+	if err != nil {
+		return err
+	}
+	defer prev.Close()
+	fmt.Printf("Downloading current contribution: phase1-%d\n", index)
+	nextPath, err := Download(svc, fmt.Sprintf("phase1-%d", index), bucketName)
+	if err != nil {
+		return err
+	}
+	next, err := os.Open(*nextPath)
+	if err != nil {
+		return err
+	}
+	defer next.Close()
+
+	hash := sha256.New()
+	if _, err := io.Copy(hash, next); err != nil {
+		return err
+	}
+	fmt.Printf("Verifying contribution with hash: %s\n", hex.EncodeToString(hash.Sum(nil)))
+	if err := setup.VerifyPhase1(prev, next); err != nil {
+		fmt.Println("Phase1 Verification failed:", err.Error())
+		return err
+	}
+	fmt.Printf("Ok!\n")
+	return nil
+}
+
 func srs(cCtx *cli.Context) error {
 	if cCtx.Args().Len() != 3 {
 		return errors.New("please provide the correct arguments")
 	}
 
-	challengeFilePath := cCtx.Args().Get(0)
+	phase1File, err := os.Open(cCtx.Args().Get(0))
+	if err != nil {
+		return err
+	}
+	defer phase1File.Close()
 	size, err := strconv.Atoi(cCtx.Args().Get(1))
 	if err != nil {
 		return err
 	}
 	outputFilePath := cCtx.Args().Get(2)
 
-	kzgSrs, err := powersoftau.ReadKzgSrs(challengeFilePath, size)
+	kzgSrs, err := setup.KzgSrs(phase1File, size)
 	if err != nil {
 		return err
 	}

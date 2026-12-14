@@ -27,9 +27,13 @@ from trusted_setup import (
     build_binary,
     extract_keys,
     generate_challenge,
+    generate_phase1_urls,
     generate_presigned_urls,
     generate_r1cs,
+    phase1_contribute,
     phase1_import,
+    phase1_upload,
+    phase1_verify,
     phase2_contribute,
     phase2_init,
     phase2_upload,
@@ -40,6 +44,7 @@ from trusted_setup import (
 
 # Configuration
 NB_CONSTRAINTS_LOG2 = 9  # Small for testing
+NUM_PHASE1_CONTRIBUTIONS = 2
 NUM_CONTRIBUTIONS = 3
 
 # Paths
@@ -86,6 +91,8 @@ def start_minio() -> None:
     for i in range(30):
         try:
             urllib.request.urlopen("http://127.0.0.1:9000/minio/health/live", timeout=1)
+            # The first upload needs the bucket and the access key that this container creates.
+            subprocess.run(["docker", "compose", "wait", "initialize-s3service"], cwd=SCRIPTS_DIR, check=True)
             print("Minio is ready!")
             return
         except Exception:
@@ -137,8 +144,13 @@ def main() -> int:
         start_minio()
         minio_started = True
 
-        # Phase 1: Import
-        phase1_import(CHALLENGE_PATH, NB_CONSTRAINTS_LOG2, PHASE1_PATH, env=MINIO_ENV)
+        # Phase 1: Import, upload and contribute
+        phase1_import(CHALLENGE_PATH, NB_CONSTRAINTS_LOG2, TRUSTED_SETUP_DIR / "phase1-0", env=MINIO_ENV)
+        phase1_upload(BUCKET_NAME, env=MINIO_ENV)
+        for index, contribution_urls in generate_phase1_urls(BUCKET_NAME, NUM_PHASE1_CONTRIBUTIONS, env=MINIO_ENV):
+            phase1_contribute(contribution_urls, BUCKET_NAME, env=MINIO_ENV)
+            phase1_verify(index, BUCKET_NAME, env=MINIO_ENV)
+        shutil.copy(TRUSTED_SETUP_DIR / f"phase1-{NUM_PHASE1_CONTRIBUTIONS}", PHASE1_PATH)
 
         # Phase 2: Initialize
         phase2_init(

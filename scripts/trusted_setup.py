@@ -11,7 +11,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).parent.parent
 BINARY = REPO_ROOT / "semaphore-gnark-11"
 
-MESSAGE_TEMPLATE = """Hey, you have been chosen to perform contribution #{index} to the trusted setup!
+MESSAGE_TEMPLATE = """Hey, you have been chosen to perform contribution #{index} to {ceremony}!
 
 ```bash
 git clone https://github.com/succinctlabs/semaphore-gnark-11.git
@@ -19,7 +19,7 @@ cd semaphore-gnark-11
 go build
 mkdir trusted-setup
 
-./semaphore-gnark-11 p2c "{url}" {bucket_name}
+./semaphore-gnark-11 {command}
 ```
 
 Don't hesitate if you have any questions.
@@ -92,6 +92,38 @@ def phase1_import(challenge_path: Path, log2: int, phase1_path: Path, env: dict 
 
     print("Importing phase1 from the challenge file...")
     run_cmd([str(BINARY), "p1i", str(challenge_path), str(log2), str(phase1_path)], env=env)
+
+
+def phase1_upload(bucket_name: str, env: dict | None = None) -> None:
+    """Upload ./trusted-setup/phase1-0 to S3."""
+    print(f"Uploading phase1 to S3 bucket: {bucket_name}...")
+    run_cmd([str(BINARY), "p1u", bucket_name], cwd=REPO_ROOT, env=env)
+
+
+def generate_phase1_urls(bucket_name: str, count: int, env: dict | None = None) -> list[tuple[int, list[str]]]:
+    """Start the phase1 uploads and parse the presigned URLs of each contribution."""
+    print(f"Generating presigned URLs for {count} phase1 contributions...")
+    result = run_cmd([str(BINARY), "p1p", bucket_name, str(count)], cwd=REPO_ROOT, capture_output=True, env=env)
+
+    urls = []
+    for line in result.stdout.strip().split("\n"):
+        # Format: "1: https://... https://... https://..."
+        index_str, contribution_urls = line.split(": ", 1)
+        urls.append((int(index_str), contribution_urls.split(" ")))
+
+    return urls
+
+
+def phase1_contribute(presigned_urls: list[str], bucket_name: str, env: dict | None = None) -> None:
+    """Make a phase1 contribution in ./trusted-setup."""
+    print("Contributing to phase1...")
+    run_cmd([str(BINARY), "p1c", *presigned_urls, bucket_name], cwd=REPO_ROOT, env=env)
+
+
+def phase1_verify(index: int, bucket_name: str, env: dict | None = None) -> None:
+    """Verify a phase1 contribution in ./trusted-setup."""
+    print(f"Verifying phase1 contribution {index}...")
+    run_cmd([str(BINARY), "p1v", str(index), bucket_name], cwd=REPO_ROOT, env=env)
 
 
 def phase2_init(
@@ -227,8 +259,24 @@ def generate_messages(bucket_name: str, urls: list[tuple[int, str]], messages_di
         msg_path = messages_dir / f"msg{contributor_num}.txt"
         msg_content = MESSAGE_TEMPLATE.format(
             index=contributor_num,
-            url=url,
-            bucket_name=bucket_name,
+            ceremony="the trusted setup",
+            command=f'p2c "{url}" {bucket_name}',
+        )
+        msg_path.write_text(msg_content)
+        print(f"Created: {msg_path}")
+
+
+def generate_phase1_messages(bucket_name: str, urls: list[tuple[int, list[str]]], messages_dir: Path) -> None:
+    """Generate the message file of each phase1 contributor."""
+    messages_dir.mkdir(parents=True, exist_ok=True)
+
+    for index, contribution_urls in urls:
+        msg_path = messages_dir / f"phase1-msg{index}.txt"
+        quoted_urls = " ".join(f'"{url}"' for url in contribution_urls)
+        msg_content = MESSAGE_TEMPLATE.format(
+            index=index,
+            ceremony="phase 1 of the trusted setup",
+            command=f"p1c {quoted_urls} {bucket_name}",
         )
         msg_path.write_text(msg_content)
         print(f"Created: {msg_path}")

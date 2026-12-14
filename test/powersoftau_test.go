@@ -19,7 +19,9 @@ import (
 	"github.com/consensys/gnark/backend/plonk"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/scs"
+	gnarkio "github.com/consensys/gnark/io"
 	"github.com/mattstam/semaphore-gnark-11/powersoftau"
+	"github.com/mattstam/semaphore-gnark-11/setup"
 )
 
 const filecoinTauG1Sha256 = "2d3c62eec11a4e83edd35ca1933a608c0148a10224b674834c64181571c9df21"
@@ -108,14 +110,14 @@ func TestReadChallengeRejectsTruncatedFile(t *testing.T) {
 	}
 }
 
-func TestReadKzgSrsWorksWithPlonk(t *testing.T) {
+func TestKzgSrsWorksWithPlonk(t *testing.T) {
 	ccs, err := frontend.Compile(curve.ID.ScalarField(), scs.NewBuilder, &Circuit{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	domain := ecc.NextPowerOfTwo(uint64(ccs.GetNbConstraints() + ccs.GetNbPublicVariables()))
 	commons := randomCommons(bits.TrailingZeros64(domain))
-	srs, err := powersoftau.ReadKzgSrs(writeChallenge(t, challengeBytes(&commons)), int(domain)+3)
+	srs, err := setup.KzgSrs(bytes.NewReader(phase1Bytes(t, &commons)), int(domain)+3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +150,7 @@ func TestReadKzgSrsWorksWithPlonk(t *testing.T) {
 	}
 }
 
-func TestReadKzgSrsRejectsInvalidPowers(t *testing.T) {
+func TestKzgSrsRejectsInvalidPowers(t *testing.T) {
 	corruptions := map[string]func(*mpcsetup.SrsCommons){
 		"tau g1 is not a geometric sequence":     func(c *mpcsetup.SrsCommons) { c.G1.Tau[5] = c.G1.Tau[6] },
 		"tau g2 does not match tau g1":           func(c *mpcsetup.SrsCommons) { c.G2.Tau[1] = c.G2.Tau[2] },
@@ -159,21 +161,39 @@ func TestReadKzgSrsRejectsInvalidPowers(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			commons := randomCommons(3)
 			corrupt(&commons)
-			if _, err := powersoftau.ReadKzgSrs(writeChallenge(t, challengeBytes(&commons)), 15); err == nil {
-				t.Fatal("accepted the challenge")
+			if _, err := setup.KzgSrs(bytes.NewReader(phase1Bytes(t, &commons)), 15); err == nil {
+				t.Fatal("accepted the phase 1")
 			}
 		})
 	}
 }
 
-func TestReadKzgSrsRejectsSizeOutsideFile(t *testing.T) {
+func TestKzgSrsRejectsSizeOutsidePhase1(t *testing.T) {
 	commons := randomCommons(3)
-	path := writeChallenge(t, challengeBytes(&commons))
+	phase1 := phase1Bytes(t, &commons)
 	for _, size := range []int{1, 16} {
-		if _, err := powersoftau.ReadKzgSrs(path, size); err == nil {
+		if _, err := setup.KzgSrs(bytes.NewReader(phase1), size); err == nil {
 			t.Fatalf("accepted size %d", size)
 		}
 	}
+}
+
+func phase1Bytes(t *testing.T, commons *mpcsetup.SrsCommons) []byte {
+	t.Helper()
+	var phase1 bytes.Buffer
+	var noProof cryptompcsetup.UpdateProof
+	for range 3 {
+		if _, err := noProof.WriteTo(&phase1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := commons.WriteTo(&phase1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gnarkio.WriteBytesShort(nil, &phase1); err != nil {
+		t.Fatal(err)
+	}
+	return phase1.Bytes()
 }
 
 func readChallenge(path string, power int) (commons mpcsetup.SrsCommons, err error) {

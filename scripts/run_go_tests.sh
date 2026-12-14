@@ -19,11 +19,14 @@ go test -v -run TestGenerateChallenge ./test/
 echo "=== TestReadChallenge ==="
 go test -v -run TestReadChallenge ./test/
 
-echo "=== TestReadKzgSrs ==="
-go test -v -run TestReadKzgSrs ./test/
+echo "=== TestKzgSrs ==="
+go test -v -run TestKzgSrs ./test/
 
 echo "=== TestReadR1CS ==="
 go test -v -run TestReadR1CS .
+
+echo "=== TestPhase1ContributionsGoThroughTheBucket ==="
+go test -v -run TestPhase1ContributionsGoThroughTheBucket .
 
 echo "=== TestSetupMatchesGnark ==="
 go test -v -run 'TestSetupMatchesGnark|TestInitializePhase2' ./test/

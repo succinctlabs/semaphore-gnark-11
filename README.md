@@ -8,7 +8,7 @@ This repo is adapted from Worldcoin's [Semaphore Merkle Tree Batcher](http://git
 
 Each groth16 proof of a circuit requires a trusted setup that has 2 parts: a phase 1 which is also known as a "Powers of Tau ceremony" which is universal (the same one can be used for any circuit) and a phase2 which is circuit-specific, meaning that you need to a separate phase2 for every single circuit. In order to create an SRS to generate verifying keys for SMTB we would like many different members from different organizations to participate in the phase 2 of the trusted setup.
 
-For the phase 1 we will be reusing the setup done by the joint effort of many community members, it is a powers of tau ceremony over BLS12-381 with 19 different contributions that was run for the Filecoin launch ([more info here](https://github.com/arielgabizon/perpetualpowersoftau)). Its output is the 77 GB file `challenge_19`, which can be downloaded from [Filecoin](https://trusted-setup.filecoin.io/phase1/challenge_19) or from [Avail's mirror](https://srs.availproject.org/challenge_19). The output of `b2sum challenge_19` must be the hash of the `new_challenge` file in the [attestation of the last contribution](https://github.com/arielgabizon/perpetualpowersoftau/tree/master/0018_GolemFactory_response).
+For the phase 1 we will be reusing the setup done by the joint effort of many community members, it is a powers of tau ceremony over BLS12-381 with 19 different contributions that was run for the Filecoin launch ([more info here](https://github.com/arielgabizon/perpetualpowersoftau)). Its output is the 77 GB file `challenge_19`, which can be downloaded from [Filecoin](https://trusted-setup.filecoin.io/phase1/challenge_19) or from [Avail's mirror](https://srs.availproject.org/challenge_19). The output of `b2sum challenge_19` must be the hash of the `new_challenge` file in the [attestation of the last contribution](https://github.com/arielgabizon/perpetualpowersoftau/tree/master/0018_GolemFactory_response). Our participants add their own contributions to a part of that output: the first 2^26 - 1 powers of tau in G1 and the first 2^25 in G2. The SP1 circuits need no more.
 
 ## Pre-requisites
 
@@ -75,6 +75,23 @@ Downloading current contribution: phase2-1
 Downloading phase2
 Verifying contribution with hash: db0fbfa74ace3839c07d63041355754131dbfaececfbf64638f51e693455de8d
 Ok!
+```
+
+## For phase 1 participants
+
+Phase 1 comes before phase 2 and works the same way. The coordinator sends you a command with three presigned URLs and the bucket name. Compile the program as above, then run that command:
+
+```bash
+# Keep the quotes around each presigned URL
+./semaphore-gnark-11 p1c "<presignedUrl>" "<presignedUrl>" "<presignedUrl>" <bucketName>
+```
+
+The program downloads the contribution before yours, adds your contribution and uploads the result. Each of the two files takes 9.7 GB, so you need 20 GB of free disk space. The contribution takes about 30 minutes on a CPU with 14 cores. `go build -tags cuda` (with the CUDA toolkit) or, on macOS, `go build -tags metal` makes it faster.
+
+The program prints the URL and the hash of your contribution. Give the hash to the coordinator, as for phase 2. You can verify any contribution given its index:
+
+```bash
+./semaphore-gnark-11 p1v <index> <bucketName>
 ```
 
 ## Testing

@@ -18,9 +18,11 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/consensys/gnark-crypto/ecc"
 	curve "github.com/consensys/gnark-crypto/ecc/bls12-381"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr"
 	"github.com/consensys/gnark-crypto/ecc/bls12-381/fr/fft"
+	"github.com/consensys/gnark-crypto/ecc/bls12-381/kzg"
 	cryptompcsetup "github.com/consensys/gnark-crypto/ecc/bls12-381/mpcsetup"
 	groth16 "github.com/consensys/gnark/backend/groth16/bls12-381"
 	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
@@ -34,14 +36,17 @@ const (
 	g2Size = curve.SizeOfG2AffineCompressed
 )
 
+// The phase 1 commands hold this many points at a time, which takes about 1 GB for G2. Tests lower it.
+var phase1Chunk = 1 << 22
+
 // InitializePhase2 writes what gnark's Phase2.Initialize gives for the sealed phase 1.
 func InitializePhase2(file io.ReaderAt, beacon []byte, r1cs *cs.R1CS, phase2Out, evalsOut io.Writer) error {
 	phase1, err := openPhase1(file, beacon)
 	if err != nil {
 		return err
 	}
-	n := phase1.n
-	if n < r1cs.GetNbConstraints() {
+	n := int(ecc.NextPowerOfTwo(uint64(r1cs.GetNbConstraints())))
+	if n > phase1.n {
 		return errors.New("the circuit has more constraints than the phase 1 has powers")
 	}
 	domain := fft.NewDomain(uint64(n), fft.WithoutPrecompute())
@@ -265,7 +270,7 @@ func WriteKeys(file io.ReaderAt, phase1Beacon []byte, phase2In, evalsIn io.Reade
 	sealedPk, vk := phase2.Seal(&commons, &evals, phase2Beacon)
 	pk := sealedPk.(*groth16.ProvingKey)
 	// gnark writes these fields of the domain and not its tables, which take 2 GB for 2^24 constraints.
-	domain := fft.NewDomain(uint64(phase1.n), fft.WithoutPrecompute())
+	domain := fft.NewDomain(uint64(len(phase2.Parameters.G1.Z)+1), fft.WithoutPrecompute())
 	pk.Domain.Cardinality, pk.Domain.CardinalityInv = domain.Cardinality, domain.CardinalityInv
 	pk.Domain.Generator, pk.Domain.GeneratorInv = domain.Generator, domain.GeneratorInv
 	pk.G1.A, pk.InfinityA = compact(a)
@@ -329,20 +334,159 @@ func VerifyContribution(prev, next *mpcsetup.Phase2) error {
 	return nil
 }
 
+// ContributePhase1 writes what gnark's Phase1.Contribute gives for the phase 1 in prev.
+func ContributePhase1(prev io.ReaderAt, next io.Writer) error {
+	p, err := readPhase1(prev)
+	if err != nil {
+		return err
+	}
+	p.proofs[0] = cryptompcsetup.UpdateValues(&p.tau, p.hash, mpcsetup.DST_TAU)
+	p.proofs[1] = cryptompcsetup.UpdateValues(&p.alpha, p.hash, mpcsetup.DST_ALPHA)
+	p.proofs[2] = cryptompcsetup.UpdateValues(&p.beta, p.hash, mpcsetup.DST_BETA)
+	for i := range p.proofs {
+		if _, err := p.proofs[i].WriteTo(next); err != nil {
+			return err
+		}
+	}
+	if err := binary.Write(next, binary.BigEndian, uint64(p.n)); err != nil {
+		return err
+	}
+	var beta big.Int
+	p.g2Beta.ScalarMultiplication(&p.g2Beta, p.beta.BigInt(&beta))
+	if err := curve.NewEncoder(next).Encode(&p.g2Beta); err != nil {
+		return err
+	}
+	one := fr.One()
+	if err := contribute(&p, next, p.tauG1, 2*p.n-2, g1Size, &one, 1, scaleG1); err != nil {
+		return err
+	}
+	if err := contribute(&p, next, p.tauG2, p.n-1, g2Size, &one, 1, scaleG2); err != nil {
+		return err
+	}
+	if err := contribute(&p, next, p.betaTau, p.n, g1Size, &p.beta, 0, scaleG1); err != nil {
+		return err
+	}
+	if err := contribute(&p, next, p.alphaTau, p.n, g1Size, &p.alpha, 0, scaleG1); err != nil {
+		return err
+	}
+	_, err = gnarkio.WriteBytesShort(p.hash, next)
+	return err
+}
+
+// VerifyPhase1 checks what gnark's Phase1.Verify checks, and that next carries the hash of prev.
+func VerifyPhase1(prevFile, nextFile io.ReaderAt) error {
+	prev, err := readPhase1(prevFile)
+	if err != nil {
+		return err
+	}
+	next, err := readPhase1(nextFile)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(next.challenge, prev.hash) {
+		return errors.New("the challenge does not match the previous contribution's hash")
+	}
+	if next.n != prev.n || next.n < 2 {
+		return errors.New("domain size mismatch")
+	}
+
+	var tau, alpha, beta [2]curve.G1Affine
+	var tauG2 curve.G2Affine
+	for _, read := range []struct {
+		file   io.ReaderAt
+		offset int64
+		point  any
+	}{
+		{prevFile, prev.tauG1, &tau[0]}, {nextFile, next.tauG1, &tau[1]},
+		{prevFile, prev.alphaTau, &alpha[0]}, {nextFile, next.alphaTau, &alpha[1]},
+		{prevFile, prev.betaTau, &beta[0]}, {nextFile, next.betaTau, &beta[1]},
+		{nextFile, next.tauG2, &tauG2},
+	} {
+		if err := curve.NewDecoder(io.NewSectionReader(read.file, read.offset, g2Size)).Decode(read.point); err != nil {
+			return err
+		}
+	}
+	if err := next.proofs[0].Verify(prev.hash, mpcsetup.DST_TAU, cryptompcsetup.ValueUpdate{Previous: &tau[0], Next: &tau[1]}); err != nil {
+		return fmt.Errorf("failed to verify contribution to τ: %w", err)
+	}
+	if err := next.proofs[1].Verify(prev.hash, mpcsetup.DST_ALPHA, cryptompcsetup.ValueUpdate{Previous: &alpha[0], Next: &alpha[1]}); err != nil {
+		return fmt.Errorf("failed to verify contribution to α: %w", err)
+	}
+	if err := next.proofs[2].Verify(prev.hash, mpcsetup.DST_BETA,
+		cryptompcsetup.ValueUpdate{Previous: &beta[0], Next: &beta[1]},
+		cryptompcsetup.ValueUpdate{Previous: &prev.g2Beta, Next: &next.g2Beta}); err != nil {
+		return fmt.Errorf("failed to verify contribution to β: %w", err)
+	}
+
+	_, _, g1, g2 := curve.Generators()
+	inG1, inG2 := []curve.G1Affine{g1, tau[1]}, []curve.G2Affine{g2, tauG2}
+	n := next.n
+	if err := sameRatio(nextFile, next.tauG1, 2*n-2, g1Size, g1, inG2); err != nil {
+		return fmt.Errorf("τ in G1: %w", err)
+	}
+	if err := sameRatio(nextFile, next.tauG2, n-1, g2Size, g2, inG1); err != nil {
+		return fmt.Errorf("τ in G2: %w", err)
+	}
+	if err := sameRatio(nextFile, next.betaTau+g1Size, n-1, g1Size, beta[1], inG2); err != nil {
+		return fmt.Errorf("βτ: %w", err)
+	}
+	if err := sameRatio(nextFile, next.alphaTau+g1Size, n-1, g1Size, alpha[1], inG2); err != nil {
+		return fmt.Errorf("ατ: %w", err)
+	}
+	return nil
+}
+
+// KzgSrs checks the first size G1 powers of tau of a phase 1 and returns them as a gnark KZG SRS for PLONK.
+func KzgSrs(file io.ReaderAt, size int) (*kzg.SRS, error) {
+	p, err := readPhase1(file)
+	if err != nil {
+		return nil, err
+	}
+	if size < 2 || size > 2*p.n-1 {
+		return nil, fmt.Errorf("the phase 1 has %d G1 powers, so the size must be between 2 and %d", 2*p.n-1, 2*p.n-1)
+	}
+	var srs kzg.SRS
+	srs.Pk.G1 = make([]curve.G1Affine, size)
+	_, _, srs.Pk.G1[0], srs.Vk.G2[0] = curve.Generators()
+	if err := decodeSlice(bufio.NewReader(io.NewSectionReader(file, p.tauG1, math.MaxInt64)), srs.Pk.G1[1:]); err != nil {
+		return nil, err
+	}
+	if err := curve.NewDecoder(io.NewSectionReader(file, p.tauG2, g2Size)).Decode(&srs.Vk.G2[1]); err != nil {
+		return nil, err
+	}
+	if err := cryptompcsetup.SameRatioMany(srs.Pk.G1, srs.Vk.G2[:]); err != nil {
+		return nil, fmt.Errorf("the powers do not share one tau: %w", err)
+	}
+	srs.Vk.G1 = srs.Pk.G1[0]
+	srs.Vk.Lines[0] = curve.PrecomputeLines(srs.Vk.G2[0])
+	srs.Vk.Lines[1] = curve.PrecomputeLines(srs.Vk.G2[1])
+	return &srs, nil
+}
+
 type phase1 struct {
 	file                            io.ReaderAt
 	n                               int
 	tauG1, tauG2, betaTau, alphaTau int64 // offsets of the first stored point
 	g2Beta                          curve.G2Affine
-	tau, alpha, beta                fr.Element // beacon contribution
+	proofs                          [3]cryptompcsetup.UpdateProof // for tau, alpha and beta
+	challenge, hash                 []byte
+	tau, alpha, beta                fr.Element // next contribution
 }
 
 func openPhase1(file io.ReaderAt, beacon []byte) (p phase1, err error) {
+	if p, err = readPhase1(file); err != nil {
+		return p, err
+	}
+	contributions := cryptompcsetup.BeaconContributions(p.hash, []byte("Groth16 MPC Setup - Phase 1"), beacon, 3)
+	p.tau, p.alpha, p.beta = contributions[0], contributions[1], contributions[2]
+	return p, nil
+}
+
+func readPhase1(file io.ReaderAt) (p phase1, err error) {
 	sha := sha256.New()
 	r := io.TeeReader(bufio.NewReaderSize(io.NewSectionReader(file, 0, math.MaxInt64), 1<<20), sha)
-	var proof cryptompcsetup.UpdateProof
-	for range 3 {
-		read, err := proof.ReadFrom(r)
+	for i := range p.proofs {
+		read, err := p.proofs[i].ReadFrom(r)
 		if err != nil {
 			return p, err
 		}
@@ -366,12 +510,46 @@ func openPhase1(file io.ReaderAt, beacon []byte) (p phase1, err error) {
 	if _, err = io.CopyN(io.Discard, r, p.alphaTau+int64(n)*g1Size-p.tauG1); err != nil {
 		return p, err
 	}
-	if _, _, err = gnarkio.ReadBytesShort(r); err != nil {
+	if p.challenge, _, err = gnarkio.ReadBytesShort(r); err != nil {
 		return p, err
 	}
-	contributions := cryptompcsetup.BeaconContributions(sha.Sum(nil), []byte("Groth16 MPC Setup - Phase 1"), beacon, 3)
-	p.tau, p.alpha, p.beta = contributions[0], contributions[1], contributions[2]
+	p.hash = sha.Sum(nil)
 	return p, nil
+}
+
+// contribute writes the count points at offset after it multiplies point i by factor·tau^(first+i).
+func contribute[T any](p *phase1, w io.Writer, offset int64, count, size int, factor *fr.Element, first int, scale func([]T, []fr.Element) error) error {
+	enc := curve.NewEncoder(w)
+	points := make([]T, min(count, phase1Chunk))
+	for start := 0; start < count; start += len(points) {
+		chunk := points[:min(len(points), count-start)]
+		if err := readSealed(p, offset+int64(start)*int64(size), chunk, factor, first+start, scale); err != nil {
+			return err
+		}
+		for i := range chunk {
+			if err := enc.Encode(&chunk[i]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// sameRatio checks that before and the count points at offset are a geometric sequence with the ratio of pair.
+func sameRatio[T any](file io.ReaderAt, offset int64, count, size int, before T, pair any) error {
+	points := make([]T, min(count, phase1Chunk)+1)
+	points[0] = before
+	for start := 0; start < count; start += len(points) - 1 {
+		chunk := points[:min(len(points)-1, count-start)+1]
+		if err := decodeSlice(bufio.NewReader(io.NewSectionReader(file, offset+int64(start)*int64(size), math.MaxInt64)), chunk[1:]); err != nil {
+			return err
+		}
+		if err := cryptompcsetup.SameRatioMany(chunk, pair); err != nil {
+			return err
+		}
+		chunk[0] = chunk[len(chunk)-1]
+	}
+	return nil
 }
 
 // readSealed multiplies the points at offset as gnark's Phase1.Seal does: point i by factor·tau^(first+i).

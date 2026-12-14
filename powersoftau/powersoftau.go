@@ -10,7 +10,6 @@ import (
 	"runtime"
 
 	curve "github.com/consensys/gnark-crypto/ecc/bls12-381"
-	"github.com/consensys/gnark-crypto/ecc/bls12-381/kzg"
 	cryptompcsetup "github.com/consensys/gnark-crypto/ecc/bls12-381/mpcsetup"
 	gnarkio "github.com/consensys/gnark/io"
 	"golang.org/x/sync/errgroup"
@@ -107,42 +106,6 @@ func WritePhase1(w io.Writer, path string, power int) error {
 	}
 	_, err = gnarkio.WriteBytesShort(nil, w)
 	return err
-}
-
-// ReadKzgSrs reads a KZG SRS of size G1 powers of tau from a challenge file and checks it.
-func ReadKzgSrs(path string, size int) (*kzg.SRS, error) {
-	file, filePowers, err := openChallenge(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-
-	if size < 2 || int64(size) > 2*filePowers-1 {
-		return nil, fmt.Errorf("%s has %d G1 powers, so the size must be between 2 and %d", path, 2*filePowers-1, 2*filePowers-1)
-	}
-
-	var srs kzg.SRS
-	if srs.Pk.G1, err = readPoints[curve.G1Affine](file, hashSize, size, g1Size); err != nil {
-		return nil, fmt.Errorf("tau in G1: %w", err)
-	}
-	tauG2, err := readPoints[curve.G2Affine](file, hashSize+(2*filePowers-1)*g1Size, 2, g2Size)
-	if err != nil {
-		return nil, fmt.Errorf("tau in G2: %w", err)
-	}
-
-	_, _, g1, g2 := curve.Generators()
-	if srs.Pk.G1[0] != g1 || tauG2[0] != g2 {
-		return nil, errors.New("the powers of tau do not start at the generators")
-	}
-	if err := cryptompcsetup.SameRatioMany(srs.Pk.G1, tauG2); err != nil {
-		return nil, fmt.Errorf("the powers do not share one tau: %w", err)
-	}
-
-	srs.Vk.G1 = srs.Pk.G1[0]
-	srs.Vk.G2 = [2]curve.G2Affine(tauG2)
-	srs.Vk.Lines[0] = curve.PrecomputeLines(srs.Vk.G2[0])
-	srs.Vk.Lines[1] = curve.PrecomputeLines(srs.Vk.G2[1])
-	return &srs, nil
 }
 
 // writePoints checks that the count points at offset have the ratio of tauPair and writes them from point first on.
