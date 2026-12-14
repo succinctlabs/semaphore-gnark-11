@@ -17,7 +17,7 @@ func TestContributePhase1IsValidForGnark(t *testing.T) {
 	if _, err := prev.WriteTo(&prevBytes); err != nil {
 		t.Fatal(err)
 	}
-	if err := ContributePhase1(bytes.NewReader(prevBytes.Bytes()), &nextBytes); err != nil {
+	if err := ContributePhase1(bytes.NewReader(prevBytes.Bytes()), &nextBytes, noProgress); err != nil {
 		t.Fatal(err)
 	}
 	var next mpcsetup.Phase1
@@ -26,6 +26,36 @@ func TestContributePhase1IsValidForGnark(t *testing.T) {
 	}
 	if err := prev.Verify(&next); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPhase1ReportsEachChunkUntilAllBytesAreDone(t *testing.T) {
+	phase1Chunk = 3
+	phase1 := mpcsetup.NewPhase1(8)
+	phase1.Contribute()
+	var prevBytes, nextBytes bytes.Buffer
+	if _, err := phase1.WriteTo(&prevBytes); err != nil {
+		t.Fatal(err)
+	}
+	prev := bytes.NewReader(prevBytes.Bytes())
+	var written, checked [][2]int64
+	if err := ContributePhase1(prev, &nextBytes, func(done, total int64) {
+		written = append(written, [2]int64{done, total})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPhase1(prev, bytes.NewReader(nextBytes.Bytes()), func(done, total int64) {
+		checked = append(checked, [2]int64{done, total})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		reports [][2]int64
+		total   int64
+	}{"written": {written, 30*g1Size + 7*g2Size}, "checked": {checked, 28*g1Size + 7*g2Size}} {
+		if len(c.reports) != 14 || c.reports[0] != [2]int64{3 * g1Size, c.total} || c.reports[13] != [2]int64{c.total, c.total} {
+			t.Fatalf("%s: reported %v", name, c.reports)
+		}
 	}
 }
 
@@ -38,7 +68,7 @@ func TestVerifyPhase1AcceptsOnlyValidContributions(t *testing.T) {
 		t.Fatal(err)
 	}
 	prev := bytes.NewReader(prevBytes.Bytes())
-	if err := ContributePhase1(prev, &ownBytes); err != nil {
+	if err := ContributePhase1(prev, &ownBytes, noProgress); err != nil {
 		t.Fatal(err)
 	}
 	phase1.Contribute()
@@ -46,7 +76,7 @@ func TestVerifyPhase1AcceptsOnlyValidContributions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, next := range map[string][]byte{"own": ownBytes.Bytes(), "gnark": gnarkBytes.Bytes()} {
-		if err := VerifyPhase1(prev, bytes.NewReader(next)); err != nil {
+		if err := VerifyPhase1(prev, bytes.NewReader(next), noProgress); err != nil {
 			t.Fatalf("rejected the contribution of %s: %v", name, err)
 		}
 	}
@@ -125,7 +155,7 @@ func TestVerifyPhase1AcceptsOnlyValidContributions(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			next := bytes.Clone(ownBytes.Bytes())
 			corrupt(next)
-			if VerifyPhase1(prev, bytes.NewReader(next)) == nil {
+			if VerifyPhase1(prev, bytes.NewReader(next), noProgress) == nil {
 				t.Fatal("accepted the contribution")
 			}
 		})
@@ -136,7 +166,9 @@ func TestVerifyPhase1AcceptsOnlyValidContributions(t *testing.T) {
 	if _, err := smaller.WriteTo(&otherSize); err != nil {
 		t.Fatal(err)
 	}
-	if VerifyPhase1(prev, bytes.NewReader(otherSize.Bytes())) == nil {
+	if VerifyPhase1(prev, bytes.NewReader(otherSize.Bytes()), noProgress) == nil {
 		t.Fatal("accepted a contribution of another size")
 	}
 }
+
+func noProgress(int64, int64) {}

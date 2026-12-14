@@ -197,20 +197,25 @@ func p1c(cCtx *cli.Context) error {
 	defer outputFile.Close()
 
 	fmt.Printf("Generating contribution\n")
+	bar := startProgress(0)
+	defer bar.Stop()
 	hash := sha256.New()
 	output := bufio.NewWriter(io.MultiWriter(outputFile, hash))
-	if err := setup.ContributePhase1(input, output); err != nil {
+	if err := setup.ContributePhase1(input, output, bar.Set); err != nil {
 		return err
 	}
 	if err := output.Flush(); err != nil {
 		return err
 	}
+	bar.Stop()
 
 	fmt.Printf("Uploading contribution: phase1-%d\n", index)
 	info, err := outputFile.Stat()
 	if err != nil {
 		return err
 	}
+	bar = startProgress(info.Size())
+	defer bar.Stop()
 	type part struct {
 		PartNumber int
 		ETag       string
@@ -223,7 +228,7 @@ func p1c(cCtx *cli.Context) error {
 	for i, url := range partUrls {
 		offset := int64(i) * partSize
 		length := min(partSize, info.Size()-offset)
-		put, err := http.NewRequest(http.MethodPut, url, io.NewSectionReader(outputFile, offset, length))
+		put, err := http.NewRequest(http.MethodPut, url, io.TeeReader(io.NewSectionReader(outputFile, offset, length), bar))
 		if err != nil {
 			return err
 		}
@@ -239,6 +244,7 @@ func p1c(cCtx *cli.Context) error {
 		}
 		upload.Part = append(upload.Part, part{i + 1, response.Header.Get("ETag")})
 	}
+	bar.Stop()
 
 	body, err := xml.Marshal(upload)
 	if err != nil {
@@ -306,7 +312,10 @@ func p1v(cCtx *cli.Context) error {
 		return err
 	}
 	fmt.Printf("Verifying contribution with hash: %s\n", hex.EncodeToString(hash.Sum(nil)))
-	if err := setup.VerifyPhase1(prev, next); err != nil {
+	bar := startProgress(0)
+	err = setup.VerifyPhase1(prev, next, bar.Set)
+	bar.Stop()
+	if err != nil {
 		fmt.Println("Phase1 Verification failed:", err.Error())
 		return err
 	}
@@ -446,12 +455,15 @@ func p2c(cCtx *cli.Context) error {
 		return err
 	}
 	defer inputFile.Close()
+
+	fmt.Printf("Generating contribution\n")
+	// gnark reports no progress, so this shows only the time.
+	bar := startProgress(0)
+	defer bar.Stop()
 	phase2 := &mpcsetup.Phase2{}
 	if _, err := phase2.ReadFrom(inputFile); err != nil {
 		return fmt.Errorf("reading phase2: %w", err)
 	}
-
-	fmt.Printf("Generating contribution\n")
 	phase2.Contribute()
 
 	outputFile, err := os.Create(outputPh2Path)
@@ -462,6 +474,7 @@ func p2c(cCtx *cli.Context) error {
 	if _, err := phase2.WriteTo(outputFile); err != nil {
 		return fmt.Errorf("writing phase2: %w", err)
 	}
+	bar.Stop()
 
 	fmt.Printf("Uploading contribution: phase2-%d\n", contributionIndex)
 	err = Upload(outputPh2Path, presignedUploadUrl)
@@ -550,7 +563,10 @@ func p2v(cCtx *cli.Context) error {
 		return err
 	}
 	fmt.Printf("Verifying contribution with hash: %s\n", hex.EncodeToString(inputHash))
-	if err := setup.VerifyContribution(origin, input); err != nil {
+	bar := startProgress(0)
+	err = setup.VerifyContribution(origin, input, bar.Set)
+	bar.Stop()
+	if err != nil {
 		fmt.Println("Phase2 Verification failed:", err.Error())
 		return err
 	}
@@ -871,9 +887,11 @@ func Download(svc *s3.S3, objectKey string, bucketName string) (*string, error) 
 		return nil, err
 	}
 	defer result.Body.Close()
+	bar := startProgress(aws.Int64Value(result.ContentLength))
+	defer bar.Stop()
 
 	// Write the contents to the local file
-	_, err = io.Copy(file, result.Body)
+	_, err = io.Copy(file, io.TeeReader(result.Body, bar))
 	if err != nil {
 		return nil, err
 	}
@@ -894,7 +912,9 @@ func Upload(filePath string, presignedURL string) error {
 	}
 	fileSize := fileInfo.Size()
 
-	request, err := http.NewRequest(http.MethodPut, presignedURL, file)
+	bar := startProgress(fileSize)
+	defer bar.Stop()
+	request, err := http.NewRequest(http.MethodPut, presignedURL, io.TeeReader(file, bar))
 	if err != nil {
 		return err
 	}

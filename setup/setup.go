@@ -286,7 +286,7 @@ func WriteKeys(file io.ReaderAt, phase1Beacon []byte, phase2In, evalsIn io.Reade
 }
 
 // VerifyContribution checks what gnark's Phase2.Verify checks.
-func VerifyContribution(prev, next *mpcsetup.Phase2) error {
+func VerifyContribution(prev, next *mpcsetup.Phase2, progress func(checkedBytes, totalBytes int64)) error {
 	sha := sha256.New()
 	if _, err := prev.WriteTo(sha); err != nil {
 		return err
@@ -317,6 +317,7 @@ func VerifyContribution(prev, next *mpcsetup.Phase2) error {
 		cryptompcsetup.ValueUpdate{Previous: &prev.Parameters.G2.Delta, Next: &next.Parameters.G2.Delta}); err != nil {
 		return fmt.Errorf("failed to verify contribution to δ: %w", err)
 	}
+	var checked int64
 	// gnark checks Z and PKK in the call above, which copies them all. They have δ in the denominator, so they go backwards.
 	for _, points := range [][2][]curve.G1Affine{
 		{next.Parameters.G1.Z, prev.Parameters.G1.Z},
@@ -329,13 +330,15 @@ func VerifyContribution(prev, next *mpcsetup.Phase2) error {
 			if err := next.Delta.Verify(challenge, mpcsetup.DST_DELTA, update); err != nil {
 				return fmt.Errorf("failed to verify contribution to δ: %w", err)
 			}
+			checked += int64(end-start) * g1Size
+			progress(checked, int64(len(next.Parameters.G1.Z)+len(next.Parameters.G1.PKK))*g1Size)
 		}
 	}
 	return nil
 }
 
 // ContributePhase1 writes what gnark's Phase1.Contribute gives for the phase 1 in prev.
-func ContributePhase1(prev io.ReaderAt, next io.Writer) error {
+func ContributePhase1(prev io.ReaderAt, next io.Writer, progress func(writtenBytes, totalBytes int64)) error {
 	p, err := readPhase1(prev)
 	if err != nil {
 		return err
@@ -357,16 +360,21 @@ func ContributePhase1(prev io.ReaderAt, next io.Writer) error {
 		return err
 	}
 	one := fr.One()
-	if err := contribute(&p, next, p.tauG1, 2*p.n-2, g1Size, &one, 1, scaleG1); err != nil {
+	var done int64
+	written := func(bytes int64) {
+		done += bytes
+		progress(done, int64(4*p.n-2)*g1Size+int64(p.n-1)*g2Size)
+	}
+	if err := contribute(&p, next, p.tauG1, 2*p.n-2, g1Size, &one, 1, scaleG1, written); err != nil {
 		return err
 	}
-	if err := contribute(&p, next, p.tauG2, p.n-1, g2Size, &one, 1, scaleG2); err != nil {
+	if err := contribute(&p, next, p.tauG2, p.n-1, g2Size, &one, 1, scaleG2, written); err != nil {
 		return err
 	}
-	if err := contribute(&p, next, p.betaTau, p.n, g1Size, &p.beta, 0, scaleG1); err != nil {
+	if err := contribute(&p, next, p.betaTau, p.n, g1Size, &p.beta, 0, scaleG1, written); err != nil {
 		return err
 	}
-	if err := contribute(&p, next, p.alphaTau, p.n, g1Size, &p.alpha, 0, scaleG1); err != nil {
+	if err := contribute(&p, next, p.alphaTau, p.n, g1Size, &p.alpha, 0, scaleG1, written); err != nil {
 		return err
 	}
 	_, err = gnarkio.WriteBytesShort(p.hash, next)
@@ -374,7 +382,7 @@ func ContributePhase1(prev io.ReaderAt, next io.Writer) error {
 }
 
 // VerifyPhase1 checks what gnark's Phase1.Verify checks, and that next carries the hash of prev.
-func VerifyPhase1(prevFile, nextFile io.ReaderAt) error {
+func VerifyPhase1(prevFile, nextFile io.ReaderAt, progress func(checkedBytes, totalBytes int64)) error {
 	prev, err := readPhase1(prevFile)
 	if err != nil {
 		return err
@@ -421,16 +429,21 @@ func VerifyPhase1(prevFile, nextFile io.ReaderAt) error {
 	_, _, g1, g2 := curve.Generators()
 	inG1, inG2 := []curve.G1Affine{g1, tau[1]}, []curve.G2Affine{g2, tauG2}
 	n := next.n
-	if err := sameRatio(nextFile, next.tauG1, 2*n-2, g1Size, g1, inG2); err != nil {
+	var done int64
+	checked := func(bytes int64) {
+		done += bytes
+		progress(done, int64(n-1)*(4*g1Size+g2Size))
+	}
+	if err := sameRatio(nextFile, next.tauG1, 2*n-2, g1Size, g1, inG2, checked); err != nil {
 		return fmt.Errorf("τ in G1: %w", err)
 	}
-	if err := sameRatio(nextFile, next.tauG2, n-1, g2Size, g2, inG1); err != nil {
+	if err := sameRatio(nextFile, next.tauG2, n-1, g2Size, g2, inG1, checked); err != nil {
 		return fmt.Errorf("τ in G2: %w", err)
 	}
-	if err := sameRatio(nextFile, next.betaTau+g1Size, n-1, g1Size, beta[1], inG2); err != nil {
+	if err := sameRatio(nextFile, next.betaTau+g1Size, n-1, g1Size, beta[1], inG2, checked); err != nil {
 		return fmt.Errorf("βτ: %w", err)
 	}
-	if err := sameRatio(nextFile, next.alphaTau+g1Size, n-1, g1Size, alpha[1], inG2); err != nil {
+	if err := sameRatio(nextFile, next.alphaTau+g1Size, n-1, g1Size, alpha[1], inG2, checked); err != nil {
 		return fmt.Errorf("ατ: %w", err)
 	}
 	return nil
@@ -518,7 +531,7 @@ func readPhase1(file io.ReaderAt) (p phase1, err error) {
 }
 
 // contribute writes the count points at offset after it multiplies point i by factor·tau^(first+i).
-func contribute[T any](p *phase1, w io.Writer, offset int64, count, size int, factor *fr.Element, first int, scale func([]T, []fr.Element) error) error {
+func contribute[T any](p *phase1, w io.Writer, offset int64, count, size int, factor *fr.Element, first int, scale func([]T, []fr.Element) error, written func(bytes int64)) error {
 	enc := curve.NewEncoder(w)
 	points := make([]T, min(count, phase1Chunk))
 	for start := 0; start < count; start += len(points) {
@@ -531,12 +544,13 @@ func contribute[T any](p *phase1, w io.Writer, offset int64, count, size int, fa
 				return err
 			}
 		}
+		written(int64(len(chunk)) * int64(size))
 	}
 	return nil
 }
 
 // sameRatio checks that before and the count points at offset are a geometric sequence with the ratio of pair.
-func sameRatio[T any](file io.ReaderAt, offset int64, count, size int, before T, pair any) error {
+func sameRatio[T any](file io.ReaderAt, offset int64, count, size int, before T, pair any, checked func(bytes int64)) error {
 	points := make([]T, min(count, phase1Chunk)+1)
 	points[0] = before
 	for start := 0; start < count; start += len(points) - 1 {
@@ -548,6 +562,7 @@ func sameRatio[T any](file io.ReaderAt, offset int64, count, size int, before T,
 			return err
 		}
 		chunk[0] = chunk[len(chunk)-1]
+		checked(int64(len(chunk)-1) * int64(size))
 	}
 	return nil
 }
