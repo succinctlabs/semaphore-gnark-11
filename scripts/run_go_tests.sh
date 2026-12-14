@@ -25,6 +25,9 @@ go test -v -run TestKzgSrs ./test/
 echo "=== TestReadR1CS ==="
 go test -v -run TestReadR1CS .
 
+echo "=== TestPhase1ContributionsGoThroughTheBucket ==="
+go test -v -run TestPhase1ContributionsGoThroughTheBucket .
+
 echo "=== TestSetupMatchesGnark ==="
 go test -v -run 'TestSetupMatchesGnark|TestInitializePhase2' ./test/
 

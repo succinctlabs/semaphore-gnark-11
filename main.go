@@ -25,18 +25,32 @@ func main() {
 				Description: "Convert the first 2^power powers of a powersoftau challenge file into gnark's phase1 format",
 				Action:      p1i,
 			},
+			/* ----------------------------- Phase 1 Upload to S3 ----------------------- */
+			{
+				Name:        "p1u",
+				Usage:       "p1u <bucketName>",
+				Description: "upload the imported phase 1 to an AWS S3 bucket",
+				Action:      p1u,
+			},
+			/* ------------------------ Phase 1 presigned URLs -------------------------- */
+			{
+				Name:        "p1p",
+				Usage:       "p1p <bucketName> <count>",
+				Description: "Start the uploads of phase 1 contributions to the AWS S3 bucket and generate their presigned URLs",
+				Action:      p1p,
+			},
 			/* --------------------------- Phase 1 Contribute --------------------------- */
 			{
 				Name:        "p1c",
-				Usage:       "p1c <inputPh1> <outputPh1>",
+				Usage:       "p1c <partPresignedUrl>... <completePresignedUrl> <bucketName>",
 				Description: "contribute phase 1 randomness",
 				Action:      p1c,
 			},
 			/* ----------------------------- Phase 1 Verify ----------------------------- */
 			{
 				Name:        "p1v",
-				Usage:       "p1v <previousPh1> <outputPh1>",
-				Description: "verify that the second phase 1 file is a contribution to the first",
+				Usage:       "p1v <contributionIndex> <bucketName>",
+				Description: "verify phase 1 contributions",
 				Action:      p1v,
 			},
 			/* ----------------------------- KZG SRS Export ----------------------------- */

@@ -79,16 +79,19 @@ Ok!
 
 ## For phase 1 participants
 
-Phase 1 comes before phase 2. The coordinator gives you the file of the contribution before yours, for example `phase1-3`. It takes 9.7 GB. Compile the program as above, then run
+Phase 1 comes before phase 2 and works the same way. The coordinator sends you a command with three presigned URLs and the bucket name. Compile the program as above, then run that command:
 
 ```bash
-./semaphore-gnark-11 p1c phase1-3 phase1-4
+# Keep the quotes around each presigned URL
+./semaphore-gnark-11 p1c "<presignedUrl>" "<presignedUrl>" "<presignedUrl>" <bucketName>
 ```
 
-The program prints the hash of your contribution. Send `phase1-4` to the coordinator and publish the hash. Anyone can check your contribution with
+The program downloads the contribution before yours, adds your contribution and uploads the result. Each of the two files takes 9.7 GB, so you need 20 GB of free disk space. The contribution takes about 30 minutes on a CPU with 14 cores. `go build -tags cuda` (with the CUDA toolkit) or, on macOS, `go build -tags metal` makes it faster.
+
+The program prints the URL and the hash of your contribution. Give the hash to the coordinator, as for phase 2. You can verify any contribution given its index:
 
 ```bash
-./semaphore-gnark-11 p1v phase1-3 phase1-4
+./semaphore-gnark-11 p1v <index> <bucketName>
 ```
 
 ## Testing
