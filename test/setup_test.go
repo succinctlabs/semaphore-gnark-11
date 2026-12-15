@@ -116,6 +116,7 @@ func TestVerifyContributionAcceptsOnlyValidContributions(t *testing.T) {
 	if _, err := phase2.WriteTo(&nextBytes); err != nil {
 		t.Fatal(err)
 	}
+	var checked, total int64
 	verify := func(corrupt func(*mpcsetup.Phase2)) error {
 		var prev, next mpcsetup.Phase2
 		if _, err := prev.ReadFrom(bytes.NewReader(prevBytes.Bytes())); err != nil {
@@ -125,10 +126,13 @@ func TestVerifyContributionAcceptsOnlyValidContributions(t *testing.T) {
 			t.Fatal(err)
 		}
 		corrupt(&next)
-		return setup.VerifyContribution(&prev, &next)
+		return setup.VerifyContribution(&prev, &next, func(c, all int64) { checked, total = c, all })
 	}
 	if err := verify(func(*mpcsetup.Phase2) {}); err != nil {
 		t.Fatal(err)
+	}
+	if checked == 0 || checked != total {
+		t.Fatalf("reported %d of %d bytes", checked, total)
 	}
 
 	double := func(p *curve.G1Affine) { p.Double(p) }
