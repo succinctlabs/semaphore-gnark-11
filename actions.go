@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/awserr"
+	"github.com/aws/aws-sdk-go/aws/client"
 	"github.com/aws/aws-sdk-go/aws/credentials"
 	"github.com/aws/aws-sdk-go/aws/request"
 	"github.com/aws/aws-sdk-go/aws/session"
@@ -46,7 +48,10 @@ var phase1PartSize int64 = 5 << 30
 // Far from the bucket, one connection uses only a part of the line. Tests lower the part size.
 var downloadPartSize int64 = 32 << 20
 
-const downloadConnections = 16
+const downloadConnections = 8
+
+// A part gives up after this many requests in a row that bring no bytes.
+const downloadStalls = 10
 
 // computePhase2Hash computes the hash of a Phase2 by serializing and hashing
 func computePhase2Hash(phase2 *mpcsetup.Phase2) ([]byte, error) {
@@ -883,6 +888,7 @@ func GetS3Service(region string, anonymous bool, uploadUrls ...string) (*s3.S3, 
 
 	// Create S3 service client
 	svc := s3.New(sess)
+	svc.Retryer = resetRetryer{client.DefaultRetryer{NumMaxRetries: 20, MaxRetryDelay: 20 * time.Second}}
 
 	return svc, nil
 }
@@ -929,10 +935,35 @@ func Download(svc *s3.S3, objectKey string, bucketName string) (*string, error) 
 		// A server that ignores the range has sent the whole object.
 		_, err = io.Copy(file, io.TeeReader(result.Body, bar))
 	} else {
-		downloadInput.Range = nil
-		_, err = s3manager.NewDownloaderWithClient(svc, func(d *s3manager.Downloader) {
-			d.PartSize, d.Concurrency = downloadPartSize, downloadConnections
-		}).Download(progressWriterAt{file, bar}, downloadInput)
+		parts, ctx := errgroup.WithContext(context.Background())
+		parts.SetLimit(downloadConnections)
+		for start := int64(0); start < size && ctx.Err() == nil; start += downloadPartSize {
+			parts.Go(func() error {
+				// A broken connection loses no bytes: the next request asks for the rest of the part.
+				for next, end, stalls := start, min(start+downloadPartSize, size), 0; next < end; {
+					part, err := svc.GetObjectWithContext(ctx, &s3.GetObjectInput{
+						Bucket: downloadInput.Bucket,
+						Key:    downloadInput.Key,
+						Range:  aws.String(fmt.Sprintf("bytes=%d-%d", next, end-1)),
+					})
+					if err != nil {
+						return err
+					}
+					saved, err := io.Copy(io.NewOffsetWriter(file, next), io.TeeReader(part.Body, bar))
+					part.Body.Close()
+					next += saved
+					if saved > 0 {
+						stalls = 0
+					} else if stalls++; stalls == downloadStalls {
+						return cmp.Or(err, io.ErrUnexpectedEOF)
+					} else {
+						time.Sleep(time.Duration(stalls) * time.Second)
+					}
+				}
+				return nil
+			})
+		}
+		err = parts.Wait()
 	}
 	if err != nil {
 		return nil, err
@@ -976,4 +1007,11 @@ func Upload(filePath string, presignedURL string) error {
 	}
 
 	return nil
+}
+
+// The SDK gives up when the server resets a connection, though this tool can send each of its requests again.
+type resetRetryer struct{ client.DefaultRetryer }
+
+func (r resetRetryer) ShouldRetry(req *request.Request) bool {
+	return r.DefaultRetryer.ShouldRetry(req) || strings.Contains(req.Error.Error(), "connection reset")
 }

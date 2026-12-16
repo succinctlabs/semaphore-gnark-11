@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -128,16 +129,22 @@ func TestDownloadSavesTheWholeObject(t *testing.T) {
 	for name, c := range map[string]struct {
 		size         int
 		ignoreRanges bool
+		resets, cuts int32
 		gets         int
+		lastRange    string
 	}{
-		"in several parts":                  {2500, false, 4},
-		"in one part":                       {1000, false, 2},
-		"of no bytes":                       {0, false, 1},
-		"from a server that ignores ranges": {2500, true, 1},
+		"in several parts":                   {size: 2500, gets: 4},
+		"in one part":                        {size: 1000, gets: 2, lastRange: "bytes=0-999"},
+		"of no bytes":                        {size: 0, gets: 1},
+		"from a server that ignores ranges":  {size: 2500, ignoreRanges: true, gets: 1},
+		"after three resets of a connection": {size: 2500, resets: 3, gets: 4},
+		"after five cuts in one part":        {size: 700, cuts: 5, gets: 7, lastRange: "bytes=678-699"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			bucket := newFakeBucket(t)
 			bucket.ignoreRanges = c.ignoreRanges
+			bucket.resets.Store(c.resets)
+			bucket.cuts.Store(c.cuts)
 			bucket.objects["ceremony/object"] = make([]byte, c.size)
 			rand.Read(bucket.objects["ceremony/object"])
 			t.Setenv("CUSTOM_ENDPOINT", bucket.server.URL)
@@ -158,6 +165,9 @@ func TestDownloadSavesTheWholeObject(t *testing.T) {
 			}
 			if bucket.gets != c.gets {
 				t.Fatalf("asked the bucket %d times, not %d times", bucket.gets, c.gets)
+			}
+			if c.lastRange != "" && bucket.lastRange != c.lastRange {
+				t.Fatalf("asked the bucket last for %s, not for %s", bucket.lastRange, c.lastRange)
 			}
 		})
 	}
@@ -233,6 +243,8 @@ type fakeBucket struct {
 	ignoreRanges bool
 	sending      atomic.Int32
 	together     atomic.Bool
+	resets, cuts atomic.Int32
+	lastRange    string
 }
 
 func newFakeBucket(t *testing.T) *fakeBucket {
@@ -248,6 +260,15 @@ func (b *fakeBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	id := query.Get("uploadId")
 	body, _ := io.ReadAll(r.Body)
+	if r.Method == http.MethodGet && b.resets.Add(-1) >= 0 {
+		connection, _, _ := w.(http.Hijacker).Hijack()
+		connection.(*net.TCPConn).SetLinger(0)
+		connection.Close()
+		return
+	}
+	if r.Method == http.MethodGet && r.Header.Get("Range") != "bytes=0-0" && b.cuts.Add(-1) >= 0 {
+		w = cutWriter{w}
+	}
 	if query.Has("partNumber") {
 		if b.sending.Add(1) > 1 {
 			b.together.Store(true)
@@ -267,6 +288,7 @@ func (b *fakeBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		b.gets++
+		b.lastRange = r.Header.Get("Range")
 		if b.ignoreRanges {
 			r.Header.Del("Range")
 		}
@@ -320,4 +342,12 @@ func (b *fakeBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func etag(body []byte) string {
 	return fmt.Sprintf("%q", fmt.Sprintf("%x", md5.Sum(body)))
+}
+
+type cutWriter struct{ http.ResponseWriter }
+
+func (c cutWriter) Write(p []byte) (int, error) {
+	c.ResponseWriter.Write(p[:len(p)/2])
+	c.ResponseWriter.(http.Flusher).Flush()
+	panic(http.ErrAbortHandler)
 }
