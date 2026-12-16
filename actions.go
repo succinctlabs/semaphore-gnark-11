@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/aws/awserr"
 	"github.com/aws/aws-sdk-go/aws/credentials"
 	"github.com/aws/aws-sdk-go/aws/request"
 	"github.com/aws/aws-sdk-go/aws/session"
@@ -33,12 +35,18 @@ import (
 	"github.com/mattstam/semaphore-gnark-11/powersoftau"
 	"github.com/mattstam/semaphore-gnark-11/setup"
 	"github.com/urfave/cli/v2"
+	"golang.org/x/sync/errgroup"
 )
 
 const Region = "us-west-1"
 
 // S3 takes at most 5 GiB in one part. Tests lower it.
 var phase1PartSize int64 = 5 << 30
+
+// Far from the bucket, one connection uses only a part of the line. Tests lower the part size.
+var downloadPartSize int64 = 32 << 20
+
+const downloadConnections = 16
 
 // computePhase2Hash computes the hash of a Phase2 by serializing and hashing
 func computePhase2Hash(phase2 *mpcsetup.Phase2) ([]byte, error) {
@@ -225,24 +233,32 @@ func p1c(cCtx *cli.Context) error {
 		Part    []part
 	}{}
 	partSize := (info.Size() + int64(len(partUrls)) - 1) / int64(len(partUrls))
+	upload.Part = make([]part, len(partUrls))
+	puts, ctx := errgroup.WithContext(context.Background())
 	for i, url := range partUrls {
-		offset := int64(i) * partSize
-		length := min(partSize, info.Size()-offset)
-		put, err := http.NewRequest(http.MethodPut, url, io.TeeReader(io.NewSectionReader(outputFile, offset, length), bar))
-		if err != nil {
-			return err
-		}
-		put.ContentLength = length
-		response, err := http.DefaultClient.Do(put)
-		if err != nil {
-			return err
-		}
-		message, _ := io.ReadAll(response.Body)
-		response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			return fmt.Errorf("Upload failed: Status Code: %d: %s", response.StatusCode, message)
-		}
-		upload.Part = append(upload.Part, part{i + 1, response.Header.Get("ETag")})
+		puts.Go(func() error {
+			offset := int64(i) * partSize
+			length := min(partSize, info.Size()-offset)
+			put, err := http.NewRequestWithContext(ctx, http.MethodPut, url, io.TeeReader(io.NewSectionReader(outputFile, offset, length), bar))
+			if err != nil {
+				return err
+			}
+			put.ContentLength = length
+			response, err := http.DefaultClient.Do(put)
+			if err != nil {
+				return err
+			}
+			message, _ := io.ReadAll(response.Body)
+			response.Body.Close()
+			if response.StatusCode != http.StatusOK {
+				return fmt.Errorf("Upload failed: Status Code: %d: %s", response.StatusCode, message)
+			}
+			upload.Part[i] = part{i + 1, response.Header.Get("ETag")}
+			return nil
+		})
+	}
+	if err := puts.Wait(); err != nil {
+		return err
 	}
 	bar.Stop()
 
@@ -879,19 +895,38 @@ func Download(svc *s3.S3, objectKey string, bucketName string) (*string, error) 
 	downloadInput := &s3.GetObjectInput{
 		Bucket: aws.String(bucketName),
 		Key:    aws.String(objectKey),
+		Range:  aws.String("bytes=0-0"),
 	}
 
 	// Download the file from S3
 	result, err := svc.GetObject(downloadInput)
+	// S3 cannot send the first byte of an empty object.
+	if failure, ok := err.(awserr.RequestFailure); ok && failure.StatusCode() == http.StatusRequestedRangeNotSatisfiable {
+		return &filePath, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer result.Body.Close()
-	bar := startProgress(aws.Int64Value(result.ContentLength))
+	size := aws.Int64Value(result.ContentLength)
+	if result.ContentRange != nil {
+		if _, err := fmt.Sscanf(*result.ContentRange, "bytes 0-0/%d", &size); err != nil {
+			return nil, err
+		}
+	}
+	bar := startProgress(size)
 	defer bar.Stop()
 
 	// Write the contents to the local file
-	_, err = io.Copy(file, io.TeeReader(result.Body, bar))
+	if result.ContentRange == nil {
+		// A server that ignores the range has sent the whole object.
+		_, err = io.Copy(file, io.TeeReader(result.Body, bar))
+	} else {
+		downloadInput.Range = nil
+		_, err = s3manager.NewDownloaderWithClient(svc, func(d *s3manager.Downloader) {
+			d.PartSize, d.Concurrency = downloadPartSize, downloadConnections
+		}).Download(progressWriterAt{file, bar}, downloadInput)
+	}
 	if err != nil {
 		return nil, err
 	}
