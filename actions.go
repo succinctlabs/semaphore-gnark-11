@@ -48,7 +48,7 @@ var phase1PartSize int64 = 5 << 30
 // Far from the bucket, one connection uses only a part of the line. Tests lower the part size.
 var downloadPartSize int64 = 32 << 20
 
-const downloadConnections = 16
+const downloadConnections = 8
 
 // A part gives up after this many requests in a row that bring no bytes.
 const downloadStalls = 10
