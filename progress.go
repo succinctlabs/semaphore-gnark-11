@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -55,6 +56,17 @@ func startProgress(total int64) *progress {
 func (p *progress) Write(b []byte) (int, error) {
 	p.done.Add(int64(len(b)))
 	return len(b), nil
+}
+
+type progressWriterAt struct {
+	io.WriterAt
+	bar *progress
+}
+
+func (w progressWriterAt) WriteAt(b []byte, offset int64) (int, error) {
+	n, err := w.WriterAt.WriteAt(b, offset)
+	w.bar.done.Add(int64(n))
+	return n, err
 }
 
 func (p *progress) Set(done, total int64) {

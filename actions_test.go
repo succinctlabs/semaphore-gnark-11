@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/md5"
+	"crypto/rand"
 	"encoding/xml"
 	"flag"
 	"fmt"
@@ -13,7 +14,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
@@ -51,7 +55,7 @@ func TestPhase1ContributionsGoThroughTheBucket(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "test")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
 	t.Chdir(t.TempDir())
-	phase1PartSize = 1000
+	phase1PartSize, downloadPartSize = 1000, 1000
 
 	first := mpcsetup.NewPhase1(8)
 	first.Contribute()
@@ -88,6 +92,9 @@ func TestPhase1ContributionsGoThroughTheBucket(t *testing.T) {
 	if bucket.mostParts < 2 {
 		t.Fatal("no contribution took more than one part")
 	}
+	if !bucket.together.Load() {
+		t.Fatal("the parts of a contribution went up one after the other")
+	}
 
 	phases := make([]mpcsetup.Phase1, 3)
 	for i := range phases {
@@ -107,6 +114,50 @@ func TestPhase1ContributionsGoThroughTheBucket(t *testing.T) {
 	last[len(last)-1] ^= 1
 	if _, err := run(p1v, "2", "ceremony"); err == nil {
 		t.Fatal("accepted a changed contribution")
+	}
+}
+
+func TestDownloadSavesTheWholeObject(t *testing.T) {
+	downloadPartSize = 1000
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("trusted-setup", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		size         int
+		ignoreRanges bool
+		gets         int
+	}{
+		"in several parts":                  {2500, false, 4},
+		"in one part":                       {1000, false, 2},
+		"of no bytes":                       {0, false, 1},
+		"from a server that ignores ranges": {2500, true, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bucket := newFakeBucket(t)
+			bucket.ignoreRanges = c.ignoreRanges
+			bucket.objects["ceremony/object"] = make([]byte, c.size)
+			rand.Read(bucket.objects["ceremony/object"])
+			t.Setenv("CUSTOM_ENDPOINT", bucket.server.URL)
+			svc, err := GetS3Service(Region, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path, err := Download(svc, "object", "ceremony")
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := os.ReadFile(*path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(saved, bucket.objects["ceremony/object"]) {
+				t.Fatalf("saved %d bytes that differ from the object", len(saved))
+			}
+			if bucket.gets != c.gets {
+				t.Fatalf("asked the bucket %d times, not %d times", bucket.gets, c.gets)
+			}
+		})
 	}
 }
 
@@ -139,11 +190,16 @@ func run(action cli.ActionFunc, args ...string) (string, error) {
 }
 
 type fakeBucket struct {
-	server    *httptest.Server
-	objects   map[string][]byte
-	uploads   map[string]map[int][]byte
-	started   int
-	mostParts int
+	server       *httptest.Server
+	mutex        sync.Mutex
+	objects      map[string][]byte
+	uploads      map[string]map[int][]byte
+	started      int
+	mostParts    int
+	gets         int
+	ignoreRanges bool
+	sending      atomic.Int32
+	together     atomic.Bool
 }
 
 func newFakeBucket(t *testing.T) *fakeBucket {
@@ -159,6 +215,17 @@ func (b *fakeBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	id := query.Get("uploadId")
 	body, _ := io.ReadAll(r.Body)
+	if query.Has("partNumber") {
+		if b.sending.Add(1) > 1 {
+			b.together.Store(true)
+		}
+		defer b.sending.Add(-1)
+		for wait := 0; wait < 1000 && !b.together.Load(); wait++ {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	b.mutex.Lock()
+	defer b.mutex.Unlock()
 	switch {
 	case r.Method == http.MethodGet:
 		object, ok := b.objects[key]
@@ -166,7 +233,15 @@ func (b *fakeBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>", http.StatusNotFound)
 			return
 		}
-		w.Write(object)
+		b.gets++
+		if b.ignoreRanges {
+			r.Header.Del("Range")
+		}
+		if len(object) == 0 && r.Header.Get("Range") != "" {
+			http.Error(w, "<Error><Code>InvalidRange</Code><Message>The requested range is not satisfiable</Message></Error>", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(object))
 	case r.Method == http.MethodPut && query.Has("partNumber"):
 		parts, ok := b.uploads[id]
 		if !ok {

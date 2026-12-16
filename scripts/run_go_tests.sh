@@ -28,6 +28,9 @@ go test -v -run TestReadR1CS .
 echo "=== TestPhase1ContributionsGoThroughTheBucket ==="
 go test -v -run TestPhase1ContributionsGoThroughTheBucket .
 
+echo "=== TestDownloadSavesTheWholeObject ==="
+go test -v -run TestDownloadSavesTheWholeObject .
+
 echo "=== TestSetupMatchesGnark ==="
 go test -v -run 'TestSetupMatchesGnark|TestInitializePhase2' ./test/
 
