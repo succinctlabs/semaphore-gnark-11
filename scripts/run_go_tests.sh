@@ -28,6 +28,9 @@ go test -v -run TestReadR1CS .
 echo "=== TestPhase1ContributionsGoThroughTheBucket ==="
 go test -v -run TestPhase1ContributionsGoThroughTheBucket .
 
+echo "=== TestP1c and TestP2c ==="
+go test -v -run 'TestP1c|TestP2c' .
+
 echo "=== TestDownloadSavesTheWholeObject ==="
 go test -v -run TestDownloadSavesTheWholeObject .
 

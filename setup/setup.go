@@ -381,6 +381,22 @@ func ContributePhase1(prev io.ReaderAt, next io.Writer, progress func(writtenByt
 	return err
 }
 
+// FinishedPhase1 returns the hash of next if next is a whole contribution to prev.
+func FinishedPhase1(prevFile, nextFile io.ReaderAt) ([]byte, error) {
+	next, err := readPhase1(nextFile)
+	if err != nil {
+		return nil, err
+	}
+	prev, err := readPhase1(prevFile)
+	if err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(next.challenge, prev.hash) {
+		return nil, errors.New("the challenge does not match the previous contribution's hash")
+	}
+	return next.hash, nil
+}
+
 // VerifyPhase1 checks what gnark's Phase1.Verify checks, and that next carries the hash of prev.
 func VerifyPhase1(prevFile, nextFile io.ReaderAt, progress func(checkedBytes, totalBytes int64)) error {
 	prev, err := readPhase1(prevFile)
