@@ -29,6 +29,15 @@ python3 scripts/initialize_phase1.py --bucket-name <bucket-name> --contribution-
 
 This writes one message for each participant to `trusted-setup/messages`. Send them to the participants. The participants run their commands one after the other: each command downloads the contribution before it from the bucket and uploads its own. The presigned URLs in the messages are valid for 7 days.
 
+Participants far from `us-west-1` download and upload faster through [S3 Transfer Acceleration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/transfer-acceleration.html). AWS charges for each gigabyte that goes through it. To use it, enable it on the bucket, and set `S3_ACCELERATE=1` when you generate the messages:
+
+```bash
+aws s3api put-bucket-accelerate-configuration --bucket <bucket-name> --accelerate-configuration Status=Enabled
+S3_ACCELERATE=1 python3 scripts/initialize_phase1.py --bucket-name <bucket-name> --contribution-count <num-contributors>
+```
+
+The presigned URLs then point to the accelerated endpoint, and the command of the participant downloads through that endpoint too. `S3_ACCELERATE=1` does the same for every other command, such as `p1v`. Phase 2 works the same way.
+
 Verify each contribution. The first one has the index 1:
 
 ```bash

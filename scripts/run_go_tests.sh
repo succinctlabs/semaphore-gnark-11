@@ -31,6 +31,9 @@ go test -v -run TestPhase1ContributionsGoThroughTheBucket .
 echo "=== TestDownloadSavesTheWholeObject ==="
 go test -v -run TestDownloadSavesTheWholeObject .
 
+echo "=== TestGetS3ServiceUsesTheAcceleratedEndpoint ==="
+go test -v -run TestGetS3ServiceUsesTheAcceleratedEndpoint .
+
 echo "=== TestSetupMatchesGnark ==="
 go test -v -run 'TestSetupMatchesGnark|TestInitializePhase2' ./test/
 

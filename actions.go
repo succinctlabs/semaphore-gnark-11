@@ -182,7 +182,7 @@ func p1c(cCtx *cli.Context) error {
 		return err
 	}
 
-	svc, err := GetS3Service(Region, true)
+	svc, err := GetS3Service(Region, true, completeUrl)
 	if err != nil {
 		return err
 	}
@@ -455,7 +455,7 @@ func p2c(cCtx *cli.Context) error {
 
 	outputPh2Path := fmt.Sprintf("./trusted-setup/phase2-%d", contributionIndex)
 
-	svc, err := GetS3Service(Region, true)
+	svc, err := GetS3Service(Region, true, presignedUploadUrl)
 	if err != nil {
 		return err
 	}
@@ -851,7 +851,7 @@ func sol(cCtx *cli.Context) error {
 	return err
 }
 
-func GetS3Service(region string, anonymous bool) (*s3.S3, error) {
+func GetS3Service(region string, anonymous bool, uploadUrls ...string) (*s3.S3, error) {
 	// Create custom AWS configuration
 	config := &aws.Config{
 		Region: aws.String(region),
@@ -866,6 +866,13 @@ func GetS3Service(region string, anonymous bool) (*s3.S3, error) {
 	if exists {
 		config.Endpoint = aws.String(customEndpoint)
 		config.S3ForcePathStyle = aws.Bool(true)
+	} else {
+		accelerate := os.Getenv("S3_ACCELERATE") != ""
+		// A participant downloads through the endpoint that the moderator signed the upload URLs for.
+		for _, url := range uploadUrls {
+			accelerate = accelerate || strings.Contains(url, ".s3-accelerate.")
+		}
+		config.S3UseAccelerate = aws.Bool(accelerate)
 	}
 
 	// Create a new AWS session with the custom config
