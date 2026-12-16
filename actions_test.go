@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/service/s3"
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
 	"github.com/consensys/gnark/frontend"
@@ -156,6 +158,37 @@ func TestDownloadSavesTheWholeObject(t *testing.T) {
 			}
 			if bucket.gets != c.gets {
 				t.Fatalf("asked the bucket %d times, not %d times", bucket.gets, c.gets)
+			}
+		})
+	}
+}
+
+func TestGetS3ServiceUsesTheAcceleratedEndpoint(t *testing.T) {
+	regular, accelerated := "ceremony.s3.us-west-1.amazonaws.com", "ceremony.s3-accelerate.amazonaws.com"
+	for name, c := range map[string]struct {
+		variable, endpoint, uploadHost, host string
+	}{
+		"not by default":                  {"", "", "", regular},
+		"with the variable S3_ACCELERATE": {"1", "", "", accelerated},
+		"for an accelerated upload URL":   {"", "", accelerated, accelerated},
+		"not for a regular upload URL":    {"", "", regular, regular},
+		"not with a custom endpoint":      {"1", "http://localhost:9000", accelerated, "localhost:9000"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("S3_ACCELERATE", c.variable)
+			if c.endpoint != "" {
+				t.Setenv("CUSTOM_ENDPOINT", c.endpoint)
+			}
+			svc, err := GetS3Service(Region, true, "https://"+c.uploadHost+"/phase1-1?uploadId=1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			request, _ := svc.GetObjectRequest(&s3.GetObjectInput{Bucket: aws.String("ceremony"), Key: aws.String("phase1-0")})
+			if err := request.Build(); err != nil {
+				t.Fatal(err)
+			}
+			if request.HTTPRequest.URL.Host != c.host {
+				t.Fatalf("asks %s, not %s", request.HTTPRequest.URL.Host, c.host)
 			}
 		})
 	}
