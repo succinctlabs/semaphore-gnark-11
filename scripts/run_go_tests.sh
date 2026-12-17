@@ -31,6 +31,9 @@ go test -v -run TestPhase1ContributionsGoThroughTheBucket .
 echo "=== TestDownloadSavesTheWholeObject ==="
 go test -v -run TestDownloadSavesTheWholeObject .
 
+echo "=== TestSendRepeatsABrokenRequest ==="
+go test -v -run TestSendRepeatsABrokenRequest .
+
 echo "=== TestGetS3ServiceUsesTheAcceleratedEndpoint ==="
 go test -v -run TestGetS3ServiceUsesTheAcceleratedEndpoint .
 

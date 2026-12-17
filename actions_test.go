@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"crypto/rand"
 	"encoding/xml"
@@ -173,6 +174,49 @@ func TestDownloadSavesTheWholeObject(t *testing.T) {
 	}
 }
 
+func TestSendRepeatsABrokenRequest(t *testing.T) {
+	for name, c := range map[string]struct {
+		resets   int32
+		refusal  string
+		requests int32
+		fails    bool
+	}{
+		"after two resets of the connection": {resets: 2, requests: 3},
+		"after an error of the server":       {refusal: "503 SlowDown", requests: 2},
+		"after a timeout of the server":      {refusal: "400 RequestTimeout", requests: 2},
+		"not after a refusal":                {refusal: "403 AccessDenied", requests: 1, fails: true},
+		"not without end":                    {resets: uploadAttempts, requests: uploadAttempts, fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bucket := newFakeBucket(t)
+			bucket.resets.Store(c.resets)
+			bucket.refusal = c.refusal
+			file := make([]byte, 2500)
+			rand.Read(file)
+			bar := &progress{}
+			tag, err := send(context.Background(), bucket.server.URL+"/ceremony/object", "", bytes.NewReader(file), 700, 1000, bar)
+			if (err != nil) != c.fails {
+				t.Fatalf("unexpected result %v", err)
+			}
+			if requests := bucket.requests.Load(); requests != c.requests {
+				t.Fatalf("asked the bucket %d times, not %d times", requests, c.requests)
+			}
+			if c.fails {
+				return
+			}
+			if !bytes.Equal(bucket.objects["ceremony/object"], file[700:1700]) {
+				t.Fatal("the bucket holds other bytes than the part")
+			}
+			if tag != etag(file[700:1700]) {
+				t.Fatalf("returned the tag %s of other bytes", tag)
+			}
+			if done := bar.done.Load(); done != 1000 {
+				t.Fatalf("the bar shows %d bytes, not 1000", done)
+			}
+		})
+	}
+}
+
 func TestGetS3ServiceUsesTheAcceleratedEndpoint(t *testing.T) {
 	regular, accelerated := "ceremony.s3.us-west-1.amazonaws.com", "ceremony.s3-accelerate.amazonaws.com"
 	for name, c := range map[string]struct {
@@ -245,12 +289,15 @@ type fakeBucket struct {
 	together     atomic.Bool
 	resets, cuts atomic.Int32
 	lastRange    string
+	requests     atomic.Int32
+	refusal      string
 }
 
 func newFakeBucket(t *testing.T) *fakeBucket {
 	bucket := &fakeBucket{objects: map[string][]byte{}, uploads: map[string]map[int][]byte{}}
 	bucket.server = httptest.NewServer(bucket)
 	t.Cleanup(bucket.server.Close)
+	uploadPause = time.Millisecond
 	return bucket
 }
 
@@ -260,7 +307,8 @@ func (b *fakeBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	id := query.Get("uploadId")
 	body, _ := io.ReadAll(r.Body)
-	if r.Method == http.MethodGet && b.resets.Add(-1) >= 0 {
+	b.requests.Add(1)
+	if b.resets.Add(-1) >= 0 {
 		connection, _, _ := w.(http.Hijacker).Hijack()
 		connection.(*net.TCPConn).SetLinger(0)
 		connection.Close()
@@ -281,6 +329,11 @@ func (b *fakeBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.mutex.Lock()
 	defer b.mutex.Unlock()
 	switch {
+	case b.refusal != "":
+		status, code, _ := strings.Cut(b.refusal, " ")
+		b.refusal = ""
+		number, _ := strconv.Atoi(status)
+		http.Error(w, "<Error><Code>"+code+"</Code></Error>", number)
 	case r.Method == http.MethodGet:
 		object, ok := b.objects[key]
 		if !ok {

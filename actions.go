@@ -53,6 +53,11 @@ const downloadConnections = 8
 // A part gives up after this many requests in a row that bring no bytes.
 const downloadStalls = 10
 
+// A failed upload costs the contribution, so a broken network gets a few minutes to come back. Tests shorten the pause.
+const uploadAttempts = 10
+
+var uploadPause = 5 * time.Second
+
 // computePhase2Hash computes the hash of a Phase2 by serializing and hashing
 func computePhase2Hash(phase2 *mpcsetup.Phase2) ([]byte, error) {
 	h := sha256.New()
@@ -243,23 +248,9 @@ func p1c(cCtx *cli.Context) error {
 	for i, url := range partUrls {
 		puts.Go(func() error {
 			offset := int64(i) * partSize
-			length := min(partSize, info.Size()-offset)
-			put, err := http.NewRequestWithContext(ctx, http.MethodPut, url, io.TeeReader(io.NewSectionReader(outputFile, offset, length), bar))
-			if err != nil {
-				return err
-			}
-			put.ContentLength = length
-			response, err := http.DefaultClient.Do(put)
-			if err != nil {
-				return err
-			}
-			message, _ := io.ReadAll(response.Body)
-			response.Body.Close()
-			if response.StatusCode != http.StatusOK {
-				return fmt.Errorf("Upload failed: Status Code: %d: %s", response.StatusCode, message)
-			}
-			upload.Part[i] = part{i + 1, response.Header.Get("ETag")}
-			return nil
+			tag, err := send(ctx, url, "", outputFile, offset, min(partSize, info.Size()-offset), bar)
+			upload.Part[i] = part{i + 1, tag}
+			return err
 		})
 	}
 	if err := puts.Wait(); err != nil {
@@ -987,26 +978,41 @@ func Upload(filePath string, presignedURL string) error {
 
 	bar := startProgress(fileSize)
 	defer bar.Stop()
-	request, err := http.NewRequest(http.MethodPut, presignedURL, io.TeeReader(file, bar))
-	if err != nil {
-		return err
+	_, err = send(context.Background(), presignedURL, "application/octet-stream", file, 0, fileSize, bar)
+	return err
+}
+
+func send(ctx context.Context, url, contentType string, file io.ReaderAt, offset, length int64, bar *progress) (string, error) {
+	for attempt := 1; ; attempt++ {
+		sent := &progress{}
+		put, err := http.NewRequestWithContext(ctx, http.MethodPut, url, io.TeeReader(io.NewSectionReader(file, offset, length), io.MultiWriter(bar, sent)))
+		if err != nil {
+			return "", err
+		}
+		put.ContentLength = length
+		if contentType != "" {
+			put.Header.Set("Content-Type", contentType)
+		}
+		response, err := http.DefaultClient.Do(put)
+		if err == nil {
+			message, _ := io.ReadAll(response.Body)
+			response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				return response.Header.Get("ETag"), nil
+			}
+			err = fmt.Errorf("Upload failed: Status Code: %d: %s", response.StatusCode, message)
+			if response.StatusCode < 500 && !bytes.Contains(message, []byte("<Code>RequestTimeout</Code>")) {
+				return "", err
+			}
+		}
+		if attempt == uploadAttempts || ctx.Err() != nil {
+			return "", err
+		}
+		// S3 keeps nothing of a request that breaks, so the bar goes back and the request starts again.
+		bar.done.Add(-sent.done.Load())
+		fmt.Fprintf(os.Stderr, "\nThe upload broke off: %v\nSending this part again, attempt %d of %d\n", cmp.Or(errors.Unwrap(err), err), attempt+1, uploadAttempts)
+		time.Sleep(time.Duration(attempt) * uploadPause)
 	}
-
-	request.Header.Set("Content-Type", "application/octet-stream")
-	request.ContentLength = fileSize
-
-	client := &http.Client{} // Use the default client or configure one if needed
-	response, err := client.Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("Upload failed: Status Code: %d", response.StatusCode)
-	}
-
-	return nil
 }
 
 // The SDK gives up when the server resets a connection, though this tool can send each of its requests again.
