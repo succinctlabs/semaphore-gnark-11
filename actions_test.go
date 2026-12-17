@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/md5"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/xml"
 	"flag"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"github.com/aws/aws-sdk-go/service/s3"
 	"github.com/consensys/gnark-crypto/ecc"
 	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
+	cs "github.com/consensys/gnark/constraint/bls12-381"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
 	"github.com/urfave/cli/v2"
@@ -120,6 +122,170 @@ func TestPhase1ContributionsGoThroughTheBucket(t *testing.T) {
 	}
 }
 
+func TestP1cSendsAnUnsentContributionAgain(t *testing.T) {
+	bucket, command := startPhase1(t)
+	unsent := failToSend(t, bucket, p1c, command...)
+	gets := bucket.gets
+	printed, err := run(p1c, command...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(bucket.objects["ceremony/phase1-1"], unsent) {
+		t.Fatal("generated the contribution again")
+	}
+	if !strings.Contains(printed, fmt.Sprintf("Contribution Hash: %x", sha256.Sum256(unsent))) {
+		t.Fatalf("printed another hash than that of the contribution: %s", printed)
+	}
+	if bucket.gets != gets+1 {
+		t.Fatalf("asked the bucket %d times for the previous contribution, not once", bucket.gets-gets)
+	}
+	if sent, _ := os.ReadFile("trusted-setup/phase1-1"); !bytes.Equal(sent, unsent) {
+		t.Fatal("the sent contribution does not have its final name")
+	}
+	if _, err := os.Stat("trusted-setup/phase1-1.unsent"); err == nil {
+		t.Fatal("the sent contribution kept the name of an unsent one")
+	}
+	if _, err := run(p1v, "1", "ceremony"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestP1cGeneratesTheContributionAgain(t *testing.T) {
+	for name, change := range map[string]func(*testing.T, *fakeBucket, []string) []string{
+		"when the previous contribution has changed": func(t *testing.T, bucket *fakeBucket, command []string) []string {
+			bucket.put("ceremony/phase1-0", phase1(t))
+			return command
+		},
+		"when the unsent contribution is cut short": func(t *testing.T, _ *fakeBucket, command []string) []string {
+			if err := os.Truncate("trusted-setup/phase1-1.unsent", 1000); err != nil {
+				t.Fatal(err)
+			}
+			return command
+		},
+		"when the contribution was sent": func(t *testing.T, _ *fakeBucket, command []string) []string {
+			if _, err := run(p1c, command...); err != nil {
+				t.Fatal(err)
+			}
+			return phase1Command(t)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bucket, command := startPhase1(t)
+			unsent := failToSend(t, bucket, p1c, command...)
+			if _, err := run(p1c, change(t, bucket, command)...); err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Equal(bucket.objects["ceremony/phase1-1"], unsent) {
+				t.Fatal("sent the old contribution")
+			}
+			if _, err := run(p1v, "1", "ceremony"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestP2cSendsAnUnsentContributionAgain(t *testing.T) {
+	bucket := newFakeBucket(t)
+	t.Setenv("CUSTOM_ENDPOINT", bucket.server.URL)
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("trusted-setup", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ccs, err := frontend.Compile(ecc.BLS12_381.ScalarField(), r1cs.NewBuilder, &squareCircuit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	system := ccs.(*cs.R1CS)
+	commons := mpcsetup.NewPhase1(ecc.NextPowerOfTwo(uint64(system.GetNbConstraints()))).Seal(nil)
+	var initial mpcsetup.Phase2
+	initial.Initialize(system, &commons)
+	var phase2 bytes.Buffer
+	if _, err := initial.WriteTo(&phase2); err != nil {
+		t.Fatal(err)
+	}
+	bucket.put("ceremony/phase2", phase2.Bytes())
+	url := bucket.server.URL + "/ceremony/phase2-0?signature"
+
+	unsent := failToSend(t, bucket, p2c, url, "ceremony")
+	gets := bucket.gets
+	printed, err := run(p2c, url, "ceremony")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(bucket.objects["ceremony/phase2-0"], unsent) {
+		t.Fatal("generated the contribution again")
+	}
+	if !strings.Contains(printed, fmt.Sprintf("Contribution Hash: %x", sha256.Sum256(unsent))) {
+		t.Fatalf("printed another hash than that of the contribution: %s", printed)
+	}
+	if bucket.gets != gets+1 {
+		t.Fatalf("asked the bucket %d times for the previous contribution, not once", bucket.gets-gets)
+	}
+	if _, err := run(p2v, "0", "ceremony"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func startPhase1(t *testing.T) (*fakeBucket, []string) {
+	bucket := newFakeBucket(t)
+	t.Setenv("CUSTOM_ENDPOINT", bucket.server.URL)
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Chdir(t.TempDir())
+	phase1PartSize, downloadPartSize = 1000, 1000
+	if err := os.Mkdir("trusted-setup", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("trusted-setup/phase1-0", phase1(t), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(p1u, "ceremony"); err != nil {
+		t.Fatal(err)
+	}
+	return bucket, phase1Command(t)
+}
+
+func phase1Command(t *testing.T) []string {
+	urls, err := run(p1p, "ceremony", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, urls, _ = strings.Cut(strings.TrimSpace(urls), ": ")
+	return append(strings.Fields(urls), "ceremony")
+}
+
+func phase1(t *testing.T) []byte {
+	phase := mpcsetup.NewPhase1(8)
+	phase.Contribute()
+	var file bytes.Buffer
+	if _, err := phase.WriteTo(&file); err != nil {
+		t.Fatal(err)
+	}
+	return file.Bytes()
+}
+
+func failToSend(t *testing.T, bucket *fakeBucket, contribute cli.ActionFunc, args ...string) []byte {
+	closed := httptest.NewServer(nil)
+	closed.Close()
+	nowhere := make([]string, len(args))
+	for i, arg := range args {
+		nowhere[i] = strings.Replace(arg, bucket.server.URL, closed.URL, 1)
+	}
+	if _, err := run(contribute, nowhere...); err == nil {
+		t.Fatal("sent a contribution to a closed server")
+	}
+	unsent, err := filepath.Glob("trusted-setup/*.unsent")
+	if err != nil || len(unsent) != 1 {
+		t.Fatalf("found the unsent contributions %v", unsent)
+	}
+	contribution, err := os.ReadFile(unsent[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return contribution
+}
+
 func TestDownloadSavesTheWholeObject(t *testing.T) {
 	downloadPartSize = 1000
 	t.Chdir(t.TempDir())
@@ -152,7 +318,7 @@ func TestDownloadSavesTheWholeObject(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			path, err := Download(svc, "object", "ceremony")
+			path, err := Download(svc, "object", "ceremony", false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -236,6 +402,8 @@ type fakeBucket struct {
 	server       *httptest.Server
 	mutex        sync.Mutex
 	objects      map[string][]byte
+	modified     map[string]time.Time
+	changes      int64
 	uploads      map[string]map[int][]byte
 	started      int
 	mostParts    int
@@ -248,10 +416,15 @@ type fakeBucket struct {
 }
 
 func newFakeBucket(t *testing.T) *fakeBucket {
-	bucket := &fakeBucket{objects: map[string][]byte{}, uploads: map[string]map[int][]byte{}}
+	bucket := &fakeBucket{objects: map[string][]byte{}, modified: map[string]time.Time{}, uploads: map[string]map[int][]byte{}}
 	bucket.server = httptest.NewServer(bucket)
 	t.Cleanup(bucket.server.Close)
 	return bucket
+}
+
+func (b *fakeBucket) put(key string, object []byte) {
+	b.changes++
+	b.objects[key], b.modified[key] = object, time.Unix(b.changes, 0)
 }
 
 func (b *fakeBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -296,7 +469,7 @@ func (b *fakeBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "<Error><Code>InvalidRange</Code><Message>The requested range is not satisfiable</Message></Error>", http.StatusRequestedRangeNotSatisfiable)
 			return
 		}
-		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(object))
+		http.ServeContent(w, r, "", b.modified[key], bytes.NewReader(object))
 	case r.Method == http.MethodPut && query.Has("partNumber"):
 		parts, ok := b.uploads[id]
 		if !ok {
@@ -307,7 +480,7 @@ func (b *fakeBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		parts[number] = body
 		w.Header().Set("ETag", etag(body))
 	case r.Method == http.MethodPut:
-		b.objects[key] = body
+		b.put(key, body)
 		w.Header().Set("ETag", etag(body))
 	case r.Method == http.MethodPost && query.Has("uploads"):
 		b.started++
@@ -334,7 +507,7 @@ func (b *fakeBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		delete(b.uploads, id)
-		b.objects[key] = object
+		b.put(key, object)
 		b.mostParts = max(b.mostParts, len(parts))
 		fmt.Fprintf(w, "<CompleteMultipartUploadResult><Location>%s/%s</Location><Bucket>%s</Bucket><Key>%s</Key><ETag>%s</ETag></CompleteMultipartUploadResult>", b.server.URL, key, bucketName, objectKey, etag(object))
 	}

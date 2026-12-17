@@ -58,6 +58,8 @@ Once your contribution has been verified by the coordinator, you can attest for 
 
 In a terminal, the program also shows a progress bar under the download and the upload, and the time that the contribution has taken so far.
 
+If the program stops with an error, run the same command again. It keeps a finished download and a finished contribution, so it continues with the step that failed.
+
 Then you can inform the coordinator that you have added your contribution, by providing them with the hash returned by the program, so they can verify it.
 
 Once the coordinator has verified your contribution, you can publish an attestation for it on social media, specifying the URL and hash of your contribution.
@@ -88,7 +90,7 @@ Phase 1 comes before phase 2 and works the same way. The coordinator sends you a
 ./semaphore-gnark-11 p1c "<presignedUrl>" "<presignedUrl>" "<presignedUrl>" <bucketName>
 ```
 
-The program downloads the contribution before yours, adds your contribution and uploads the result. Each of the two files takes 9.7 GB, so you need 20 GB of free disk space. The contribution takes about 30 minutes on a CPU with 14 cores. In a terminal, each of the three steps shows a progress bar. `go build -tags cuda` (with the CUDA toolkit) or, on macOS, `go build -tags metal` makes it faster.
+The program downloads the contribution before yours, adds your contribution and uploads the result. Each of the two files takes 9.7 GB, so you need 20 GB of free disk space. The contribution takes about 30 minutes on a CPU with 14 cores. In a terminal, each of the three steps shows a progress bar. `go build -tags cuda` (with the CUDA toolkit) or, on macOS, `go build -tags metal` makes it faster. If the program stops with an error, run the same command again: it continues with the step that failed.
 
 The program prints the URL and the hash of your contribution. Give the hash to the coordinator, as for phase 2. You can verify any contribution given its index:
 

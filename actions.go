@@ -193,7 +193,7 @@ func p1c(cCtx *cli.Context) error {
 	}
 
 	fmt.Printf("Downloading previous contribution: phase1-%d\n", index-1)
-	inputPath, err := Download(svc, fmt.Sprintf("phase1-%d", index-1), bucketName)
+	inputPath, err := Download(svc, fmt.Sprintf("phase1-%d", index-1), bucketName, true)
 	if err != nil {
 		return err
 	}
@@ -203,7 +203,9 @@ func p1c(cCtx *cli.Context) error {
 		return err
 	}
 	defer input.Close()
-	outputFile, err := os.Create(fmt.Sprintf("./trusted-setup/phase1-%d", index))
+	outputPath := fmt.Sprintf("./trusted-setup/phase1-%d", index)
+	// The contribution has this name until its upload is complete, so that a later run sends only an unsent one.
+	outputFile, err := os.OpenFile(outputPath+".unsent", os.O_RDWR|os.O_CREATE, 0o666)
 	if err != nil {
 		return err
 	}
@@ -212,15 +214,26 @@ func p1c(cCtx *cli.Context) error {
 	fmt.Printf("Generating contribution\n")
 	bar := startProgress(0)
 	defer bar.Stop()
-	hash := sha256.New()
-	output := bufio.NewWriter(io.MultiWriter(outputFile, hash))
-	if err := setup.ContributePhase1(input, output, bar.Set); err != nil {
-		return err
-	}
-	if err := output.Flush(); err != nil {
-		return err
+	hash, err := setup.FinishedPhase1(input, outputFile)
+	generated := err == nil
+	if !generated {
+		if err := outputFile.Truncate(0); err != nil {
+			return err
+		}
+		sha := sha256.New()
+		output := bufio.NewWriter(io.MultiWriter(outputFile, sha))
+		if err := setup.ContributePhase1(input, output, bar.Set); err != nil {
+			return err
+		}
+		if err := output.Flush(); err != nil {
+			return err
+		}
+		hash = sha.Sum(nil)
 	}
 	bar.Stop()
+	if generated {
+		fmt.Println("Already generated")
+	}
 
 	fmt.Printf("Uploading contribution: phase1-%d\n", index)
 	info, err := outputFile.Stat()
@@ -284,11 +297,17 @@ func p1c(cCtx *cli.Context) error {
 	if response.StatusCode != http.StatusOK || bytes.Contains(message, []byte("<Error>")) {
 		return fmt.Errorf("Upload failed: Status Code: %d: %s", response.StatusCode, message)
 	}
+	if err := outputFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(outputPath+".unsent", outputPath); err != nil {
+		return err
+	}
 
 	fmt.Printf("Contribution successful!\n")
 	fmt.Printf("Once your contribution has been verified by the coordinator, you can attest for it on social media, providing the following info:\n")
 	fmt.Printf(" - Contribution URL: http://%s.s3.%s.amazonaws.com/phase1-%d\n", bucketName, Region, index)
-	fmt.Printf(" - Contribution Hash: %s\n", hex.EncodeToString(hash.Sum(nil)))
+	fmt.Printf(" - Contribution Hash: %s\n", hex.EncodeToString(hash))
 	return nil
 }
 
@@ -308,7 +327,7 @@ func p1v(cCtx *cli.Context) error {
 	}
 
 	fmt.Printf("Downloading origin: phase1-%d\n", index-1)
-	prevPath, err := Download(svc, fmt.Sprintf("phase1-%d", index-1), bucketName)
+	prevPath, err := Download(svc, fmt.Sprintf("phase1-%d", index-1), bucketName, false)
 	if err != nil {
 		return err
 	}
@@ -318,7 +337,7 @@ func p1v(cCtx *cli.Context) error {
 	}
 	defer prev.Close()
 	fmt.Printf("Downloading current contribution: phase1-%d\n", index)
-	nextPath, err := Download(svc, fmt.Sprintf("phase1-%d", index), bucketName)
+	nextPath, err := Download(svc, fmt.Sprintf("phase1-%d", index), bucketName, false)
 	if err != nil {
 		return err
 	}
@@ -466,7 +485,7 @@ func p2c(cCtx *cli.Context) error {
 	}
 
 	fmt.Printf("Downloading previous contribution: %s\n", previousContributionObjectKey)
-	inputPh2Path, err := Download(svc, previousContributionObjectKey, bucketName)
+	inputPh2Path, err := Download(svc, previousContributionObjectKey, bucketName, true)
 	if err != nil {
 		return err
 	}
@@ -481,25 +500,52 @@ func p2c(cCtx *cli.Context) error {
 	// gnark reports no progress, so this shows only the time.
 	bar := startProgress(0)
 	defer bar.Stop()
-	phase2 := &mpcsetup.Phase2{}
-	if _, err := phase2.ReadFrom(inputFile); err != nil {
-		return fmt.Errorf("reading phase2: %w", err)
+	challenge := sha256.New()
+	if _, err := io.Copy(challenge, inputFile); err != nil {
+		return err
 	}
-	phase2.Contribute()
+	if _, err := inputFile.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	// The contribution has this name until its upload is complete, so that a later run sends only an unsent one.
+	unsentPath := outputPh2Path + ".unsent"
+	phase2 := &mpcsetup.Phase2{}
+	unsent, err := os.Open(unsentPath)
+	if err == nil {
+		_, err = phase2.ReadFrom(unsent)
+		unsent.Close()
+	}
+	generated := err == nil && bytes.Equal(phase2.Challenge, challenge.Sum(nil))
+	if !generated {
+		phase2 = &mpcsetup.Phase2{}
+		if _, err := phase2.ReadFrom(inputFile); err != nil {
+			return fmt.Errorf("reading phase2: %w", err)
+		}
+		phase2.Contribute()
 
-	outputFile, err := os.Create(outputPh2Path)
+		outputFile, err := os.Create(unsentPath)
+		if err != nil {
+			return err
+		}
+		defer outputFile.Close()
+		if _, err := phase2.WriteTo(outputFile); err != nil {
+			return fmt.Errorf("writing phase2: %w", err)
+		}
+		if err := outputFile.Close(); err != nil {
+			return err
+		}
+	}
+	bar.Stop()
+	if generated {
+		fmt.Println("Already generated")
+	}
+
+	fmt.Printf("Uploading contribution: phase2-%d\n", contributionIndex)
+	err = Upload(unsentPath, presignedUploadUrl)
 	if err != nil {
 		return err
 	}
-	defer outputFile.Close()
-	if _, err := phase2.WriteTo(outputFile); err != nil {
-		return fmt.Errorf("writing phase2: %w", err)
-	}
-	bar.Stop()
-
-	fmt.Printf("Uploading contribution: phase2-%d\n", contributionIndex)
-	err = Upload(outputPh2Path, presignedUploadUrl)
-	if err != nil {
+	if err := os.Rename(unsentPath, outputPh2Path); err != nil {
 		return err
 	}
 
@@ -539,7 +585,7 @@ func p2v(cCtx *cli.Context) error {
 	currentContribution := fmt.Sprintf("phase2-%s", contributionIndex)
 
 	fmt.Printf("Downloading current contribution: %s\n", currentContribution)
-	inputPath, err := Download(svc, currentContribution, bucketName)
+	inputPath, err := Download(svc, currentContribution, bucketName, false)
 	if err != nil {
 		return err
 	}
@@ -564,7 +610,7 @@ func p2v(cCtx *cli.Context) error {
 	}
 
 	fmt.Printf("Downloading origin: %s\n", originKey)
-	originPath, err := Download(svc, originKey, bucketName)
+	originPath, err := Download(svc, originKey, bucketName, false)
 	if err != nil {
 		return err
 	}
@@ -893,16 +939,9 @@ func GetS3Service(region string, anonymous bool, uploadUrls ...string) (*s3.S3, 
 	return svc, nil
 }
 
-func Download(svc *s3.S3, objectKey string, bucketName string) (*string, error) {
+func Download(svc *s3.S3, objectKey string, bucketName string, reuse bool) (*string, error) {
 
 	filePath := "./trusted-setup/" + objectKey
-
-	// Create a new file for writing the S3 object contents to
-	file, err := os.Create(filePath)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
 
 	// Create the download input parameters
 	downloadInput := &s3.GetObjectInput{
@@ -915,7 +954,7 @@ func Download(svc *s3.S3, objectKey string, bucketName string) (*string, error) 
 	result, err := svc.GetObject(downloadInput)
 	// S3 cannot send the first byte of an empty object.
 	if failure, ok := err.(awserr.RequestFailure); ok && failure.StatusCode() == http.StatusRequestedRangeNotSatisfiable {
-		return &filePath, nil
+		return &filePath, os.WriteFile(filePath, nil, 0o666)
 	}
 	if err != nil {
 		return nil, err
@@ -927,6 +966,19 @@ func Download(svc *s3.S3, objectKey string, bucketName string) (*string, error) 
 			return nil, err
 		}
 	}
+	modified := aws.TimeValue(result.LastModified)
+	// A finished download has the time of its object, so a later change of the object shows.
+	if saved, err := os.Stat(filePath); reuse && err == nil && saved.Size() == size && saved.ModTime().Equal(modified) {
+		fmt.Println("Already downloaded")
+		return &filePath, nil
+	}
+
+	// Create a new file for writing the S3 object contents to
+	file, err := os.Create(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
 	bar := startProgress(size)
 	defer bar.Stop()
 
@@ -968,6 +1020,11 @@ func Download(svc *s3.S3, objectKey string, bucketName string) (*string, error) 
 	if err != nil {
 		return nil, err
 	}
+	if err := file.Close(); err != nil {
+		return nil, err
+	}
+	// Where the file system refuses the time, the next run downloads again.
+	os.Chtimes(filePath, modified, modified)
 
 	return &filePath, nil
 }
