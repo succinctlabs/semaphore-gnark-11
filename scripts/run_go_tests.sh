@@ -28,6 +28,9 @@ go test -v -run TestReadR1CS .
 echo "=== TestPhase1ContributionsGoThroughTheBucket ==="
 go test -v -run TestPhase1ContributionsGoThroughTheBucket .
 
+echo "=== TestPhase1ContributionThatFailsVerificationIsNotUploaded ==="
+go test -v -run TestPhase1ContributionThatFailsVerificationIsNotUploaded .
+
 echo "=== TestDownloadSavesTheWholeObject ==="
 go test -v -run TestDownloadSavesTheWholeObject .
 

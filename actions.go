@@ -222,6 +222,14 @@ func p1c(cCtx *cli.Context) error {
 	}
 	bar.Stop()
 
+	fmt.Printf("Verifying contribution\n")
+	bar = startProgress(0)
+	defer bar.Stop()
+	if err := setup.VerifyPhase1(input, outputFile, bar.Set); err != nil {
+		return fmt.Errorf("the contribution is not valid, so it was not uploaded: %w", err)
+	}
+	bar.Stop()
+
 	fmt.Printf("Uploading contribution: phase1-%d\n", index)
 	info, err := outputFile.Stat()
 	if err != nil {

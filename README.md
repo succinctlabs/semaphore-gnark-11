@@ -88,7 +88,7 @@ Phase 1 comes before phase 2 and works the same way. The coordinator sends you a
 ./semaphore-gnark-11 p1c "<presignedUrl>" "<presignedUrl>" "<presignedUrl>" <bucketName>
 ```
 
-The program downloads the contribution before yours, adds your contribution and uploads the result. Each of the two files takes 9.7 GB, so you need 20 GB of free disk space. The contribution takes about 30 minutes on a CPU with 14 cores. In a terminal, each of the three steps shows a progress bar. `go build -tags cuda` (with the CUDA toolkit) or, on macOS, `go build -tags metal` makes it faster.
+The program downloads the contribution before yours, adds your contribution, verifies the result and uploads it. Each of the two files takes 9.7 GB, so you need 20 GB of free disk space. On a CPU with 14 cores, the contribution takes about 30 minutes and the verification about 13 minutes. In a terminal, each of the four steps shows a progress bar. `go build -tags cuda` (with the CUDA toolkit) or, on macOS, `go build -tags metal` makes the contribution faster. A GPU build can compute wrong points. If the verification fails, the program uploads nothing: build with `go build` and run the command again.
 
 The program prints the URL and the hash of your contribution. Give the hash to the coordinator, as for phase 2. You can verify any contribution given its index:
 

@@ -23,6 +23,7 @@ import (
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/service/s3"
 	"github.com/consensys/gnark-crypto/ecc"
+	curve "github.com/consensys/gnark-crypto/ecc/bls12-381"
 	"github.com/consensys/gnark/backend/groth16/bls12-381/mpcsetup"
 	"github.com/consensys/gnark/frontend"
 	"github.com/consensys/gnark/frontend/cs/r1cs"
@@ -117,6 +118,44 @@ func TestPhase1ContributionsGoThroughTheBucket(t *testing.T) {
 	last[len(last)-1] ^= 1
 	if _, err := run(p1v, "2", "ceremony"); err == nil {
 		t.Fatal("accepted a changed contribution")
+	}
+}
+
+func TestPhase1ContributionThatFailsVerificationIsNotUploaded(t *testing.T) {
+	bucket := newFakeBucket(t)
+	t.Setenv("CUSTOM_ENDPOINT", bucket.server.URL)
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Chdir(t.TempDir())
+
+	var imported bytes.Buffer
+	if _, err := mpcsetup.NewPhase1(8).WriteTo(&imported); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, g2 := curve.Generators()
+	power := g2.Bytes()
+	wrong := g2.Neg(&g2).Bytes()
+	copy(imported.Bytes()[bytes.LastIndex(imported.Bytes(), power[:]):], wrong[:])
+	if err := os.Mkdir("trusted-setup", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("trusted-setup/phase1-0", imported.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(p1u, "ceremony"); err != nil {
+		t.Fatal(err)
+	}
+	urls, err := run(p1p, "ceremony", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, urls, _ = strings.Cut(strings.TrimSpace(urls), ": ")
+
+	if _, err := run(p1c, append(strings.Fields(urls), "ceremony")...); err == nil || !strings.Contains(err.Error(), "τ in G2") {
+		t.Fatalf("unexpected result %v", err)
+	}
+	if parts, open := bucket.uploads["1"]; !open || len(parts) != 0 {
+		t.Fatal("uploaded a contribution that fails verification")
 	}
 }
 
