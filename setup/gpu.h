@@ -1,5 +1,5 @@
-// The GPU backends, CUDA in gpu_cuda.c and Metal in gpu_metal.m, implement these functions. Each returns 0 on
-// success, and gpu_error describes the last failure. The g2 flag selects G2 points over G1 points.
+// The CUDA backend in gpu_cuda.c implements these functions. Each returns 0 on success, and gpu_error
+// describes the last failure. The g2 flag selects G2 points over G1 points.
 
 // gpu_init compiles the kernels. The CUDA backend caches the binary in files that start with cache_prefix.
 int gpu_init(const char *source, const char *cache_prefix);

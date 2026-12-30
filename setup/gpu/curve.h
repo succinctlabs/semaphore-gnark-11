@@ -1,23 +1,10 @@
-// BLS12-381 arithmetic shared by the CUDA and Metal kernels. Field elements use gnark-crypto's memory
+// BLS12-381 arithmetic for the CUDA kernels. Field elements use gnark-crypto's memory
 // layout: little-endian limbs in Montgomery form with R = 2^384, so Go slices go to the GPU as they are.
 
-#ifdef __METAL_VERSION__
-#include <metal_stdlib>
-typedef uint u32;
-typedef ulong u64;
-#define FN inline
-#define CALL __attribute__((noinline))
-// Apple's GPU compiler loses stack data after a call that returns a point, so no call returns one.
-#define INLINE inline __attribute__((always_inline))
-#define LOCAL thread
-#else
 typedef unsigned int u32;
 typedef unsigned long long u64;
 #define FN __device__ __forceinline__
 #define CALL __device__ __noinline__
-#define INLINE FN
-#define LOCAL
-#endif
 
 struct Fp {
   u32 l[12];
@@ -71,90 +58,6 @@ FN bool f_is_zero(Fp a) {
   for (int i = 0; i < 12; i++) any |= a.l[i];
   return any == 0;
 }
-
-#ifdef __METAL_VERSION__
-
-// Subtracts the modulus once if a is not below it.
-FN Fp f_reduce(Fp a) {
-  Fp t;
-  u64 borrow = 0;
-#pragma unroll
-  for (int i = 0; i < 12; i++) {
-    u64 d = (u64)a.l[i] - modulus(i) - borrow;
-    t.l[i] = (u32)d;
-    borrow = d >> 63;
-  }
-  return borrow ? a : t;
-}
-
-FN Fp f_add(Fp a, Fp b) {
-  Fp r;
-  u64 carry = 0;
-#pragma unroll
-  for (int i = 0; i < 12; i++) {
-    carry += (u64)a.l[i] + b.l[i];
-    r.l[i] = (u32)carry;
-    carry >>= 32;
-  }
-  return f_reduce(r);
-}
-
-FN Fp f_sub(Fp a, Fp b) {
-  Fp r;
-  u64 borrow = 0;
-#pragma unroll
-  for (int i = 0; i < 12; i++) {
-    u64 d = (u64)a.l[i] - b.l[i] - borrow;
-    r.l[i] = (u32)d;
-    borrow = d >> 63;
-  }
-  u32 mask = 0u - (u32)borrow;
-  u64 carry = 0;
-#pragma unroll
-  for (int i = 0; i < 12; i++) {
-    carry += (u64)r.l[i] + (modulus(i) & mask);
-    r.l[i] = (u32)carry;
-    carry >>= 32;
-  }
-  return r;
-}
-
-// Montgomery multiplication (CIOS).
-FN Fp f_mul(Fp a, Fp b) {
-  u32 t[14];
-#pragma unroll
-  for (int j = 0; j < 14; j++) t[j] = 0;
-#pragma unroll
-  for (int i = 0; i < 12; i++) {
-    u64 c = 0;
-#pragma unroll
-    for (int j = 0; j < 12; j++) {
-      c += (u64)a.l[j] * b.l[i] + t[j];
-      t[j] = (u32)c;
-      c >>= 32;
-    }
-    c += t[12];
-    t[12] = (u32)c;
-    t[13] = (u32)(c >> 32);
-    u32 m = t[0] * 0xfffcfffdu;
-    c = ((u64)m * modulus(0) + t[0]) >> 32;
-#pragma unroll
-    for (int j = 1; j < 12; j++) {
-      c += (u64)m * modulus(j) + t[j];
-      t[j - 1] = (u32)c;
-      c >>= 32;
-    }
-    c += t[12];
-    t[11] = (u32)c;
-    t[12] = t[13] + (u32)(c >> 32);
-  }
-  Fp r;
-#pragma unroll
-  for (int j = 0; j < 12; j++) r.l[j] = t[j];
-  return f_reduce(r);
-}
-
-#else
 
 // The carry flag of one asm statement feeds the next: volatile keeps every statement, in order.
 FN void add_limbs(u32* r, const u32* x, const u32* y) {
@@ -243,8 +146,6 @@ FN Fp f_mul(Fp a, Fp b) {
   return r;
 }
 
-#endif
-
 FN Fp f_sqr(Fp a) { return f_mul(a, a); }
 
 FN Fp f_neg(Fp a) { return f_sub(f_zero(a), a); }
@@ -287,18 +188,18 @@ FN Fp2 f_inv(Fp2 a) {
 }
 
 template <typename F>
-INLINE Jacobian<F> infinity() {
+FN Jacobian<F> infinity() {
   return Jacobian<F>{f_one(F()), f_one(F()), f_zero(F())};
 }
 
 template <typename F>
-INLINE Jacobian<F> from_affine(Affine<F> a) {
+FN Jacobian<F> from_affine(Affine<F> a) {
   if (f_is_zero(a.x) && f_is_zero(a.y)) return infinity<F>();
   return Jacobian<F>{a.x, a.y, f_one(F())};
 }
 
 template <typename F>
-INLINE Affine<F> to_affine(Jacobian<F> p) {
+FN Affine<F> to_affine(Jacobian<F> p) {
   if (f_is_zero(p.z)) return Affine<F>{f_zero(F()), f_zero(F())};
   F zi = f_inv(p.z);
   F zi2 = f_sqr(zi);
@@ -306,13 +207,13 @@ INLINE Affine<F> to_affine(Jacobian<F> p) {
 }
 
 template <typename F>
-INLINE Jacobian<F> neg(Jacobian<F> p) {
+FN Jacobian<F> neg(Jacobian<F> p) {
   return Jacobian<F>{p.x, f_neg(p.y), p.z};
 }
 
 // dbl-2009-l for a = 0.
 template <typename F>
-INLINE Jacobian<F> dbl(Jacobian<F> p) {
+FN Jacobian<F> dbl(Jacobian<F> p) {
   if (f_is_zero(p.z)) return p;
   F a = f_sqr(p.x), b = f_sqr(p.y);
   F c = f_sqr(b);
@@ -332,7 +233,7 @@ INLINE Jacobian<F> dbl(Jacobian<F> p) {
 
 // add-2007-bl.
 template <typename F>
-INLINE Jacobian<F> add(Jacobian<F> p, Jacobian<F> q) {
+FN Jacobian<F> add(Jacobian<F> p, Jacobian<F> q) {
   if (f_is_zero(p.z)) return q;
   if (f_is_zero(q.z)) return p;
   F z1z1 = f_sqr(p.z), z2z2 = f_sqr(q.z);
@@ -353,12 +254,12 @@ INLINE Jacobian<F> add(Jacobian<F> p, Jacobian<F> q) {
 }
 
 template <typename F>
-CALL void add_call(LOCAL Jacobian<F>& out, const LOCAL Jacobian<F>& p, const LOCAL Jacobian<F>& q) {
+CALL void add_call(Jacobian<F>& out, const Jacobian<F>& p, const Jacobian<F>& q) {
   out = add(p, q);
 }
 
 template <typename F>
-CALL void mul(LOCAL Jacobian<F>& out, const LOCAL Jacobian<F>& p, Scalar s) {
+CALL void mul(Jacobian<F>& out, const Jacobian<F>& p, Scalar s) {
   Jacobian<F> table[16];
   table[0] = infinity<F>();
   table[1] = p;
