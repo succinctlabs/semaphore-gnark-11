@@ -1,4 +1,4 @@
-//go:build !cuda && !metal
+//go:build !cuda
 
 package setup
 
